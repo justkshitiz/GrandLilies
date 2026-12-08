@@ -1,8 +1,12 @@
 (() => {
+  const BUILD_VER = 'v3';
+  window.__LILY_BUILD = BUILD_VER;
+
   const tBoot0 = performance.now();
   let firstFrameMs = null;
   let wasmMem = null;
   let glRef = null;
+  let timerExt = null;
   let gpuRenderer = 'Unknown GPU';
   let ctxType = 'WebGL';
   let ctxAttrs = {};
@@ -30,7 +34,7 @@
     return 'ultra';
   }
 
-  const STORAGE_KEY = 'grand_lilies_gfx_v1';
+  const STORAGE_KEY = 'grand_lilies_gfx_v3';
   let recTier = detectRecommendedTier('');
   let gfxState = { ...PRESETS[recTier], tier: recTier, manual: false };
 
@@ -78,7 +82,7 @@
     },
   };
 
-  // 2. Hook Wasm Memory & WebGL Context
+  // 2. Hook Wasm Memory & WebGL Context + Hardware Timer Query Extension
   const wrapInst = (orig) => orig && async function (...args) {
     const res = await orig.apply(this, args);
     const inst = res?.instance || res;
@@ -96,6 +100,7 @@
       glRef = ctx;
       ctxType = type.toUpperCase();
       ctxAttrs = attrs || {};
+      timerExt = ctx.getExtension('EXT_disjoint_timer_query') || null;
       const dbg = ctx.getExtension('WEBGL_debug_renderer_info');
       if (dbg) {
         gpuRenderer = ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || gpuRenderer;
@@ -110,13 +115,65 @@
     return ctx;
   };
 
-  // 3. Static VRAM & Draw Telemetry
+  // 3. Static VRAM, Per-Pass Geometry, Fill-Rate & Hardware GPU Timer Telemetry
   let vramBytes = 0;
   const vramBufs = [];
   let frameDraws = 0;
   let frameVerts = 0;
   let lastDraws = 0;
   let lastVerts = 0;
+  let activePass = 'Other';
+  let openTimerQuery = null;
+
+  const PASS_ORDER = ['Pts', 'Conn', 'Const', 'Halo', 'Hairs', 'Glow', 'Fireflies'];
+  const passStats = {};
+  for (const name of PASS_ORDER) {
+    passStats[name] = { draws: 0, verts: 0, lastVerts: 0, gpuNsSum: 0, gpuSamples: 0, lastGpuMs: 0, pointMul: 1.0 };
+  }
+  const pendingQueries = [];
+
+  function closeActiveTimerQuery() {
+    if (!timerExt || !openTimerQuery || !glRef) return;
+    timerExt.endQueryEXT(timerExt.TIME_ELAPSED_EXT);
+    pendingQueries.push(openTimerQuery);
+    openTimerQuery = null;
+  }
+
+  function pollTimerQueries() {
+    if (!timerExt || !glRef || pendingQueries.length === 0) return;
+    const disjoint = glRef.getParameter(timerExt.GPU_DISJOINT_EXT);
+    while (pendingQueries.length > 0) {
+      const item = pendingQueries[0];
+      const avail = timerExt.getQueryObjectEXT(item.q, timerExt.QUERY_RESULT_AVAILABLE_EXT);
+      if (!avail) break;
+      pendingQueries.shift();
+      if (!disjoint) {
+        const ns = timerExt.getQueryObjectEXT(item.q, timerExt.QUERY_RESULT_EXT);
+        const st = passStats[item.pass];
+        if (st && ns >= 0 && ns < 2e8) {
+          st.gpuNsSum += ns;
+          st.gpuSamples++;
+          st.lastGpuMs = ns / 1e6;
+        }
+      }
+      timerExt.deleteQueryEXT(item.q);
+    }
+  }
+
+  window.__LILY_BENCH_PASS = (name, pointMul = 1.0) => {
+    if (!hudVisible) return;
+    closeActiveTimerQuery();
+    activePass = name || 'Other';
+    if (!passStats[activePass]) {
+      passStats[activePass] = { draws: 0, verts: 0, lastVerts: 0, gpuNsSum: 0, gpuSamples: 0, lastGpuMs: 0, pointMul };
+    }
+    passStats[activePass].pointMul = pointMul;
+    if (timerExt && glRef && pendingQueries.length < 48) {
+      const q = timerExt.createQueryEXT();
+      timerExt.beginQueryEXT(timerExt.TIME_ELAPSED_EXT, q);
+      openTimerQuery = { pass: activePass, q };
+    }
+  };
 
   function installGLHooks(Proto) {
     if (!Proto) return;
@@ -132,6 +189,10 @@
     Proto.drawArrays = function (mode, first, count) {
       frameDraws++;
       frameVerts += count;
+      if (hudVisible && passStats[activePass]) {
+        passStats[activePass].draws++;
+        passStats[activePass].verts += count;
+      }
       return origDraw.apply(this, arguments);
     };
   }
@@ -155,6 +216,11 @@
     vsync60 = 0; vsync30 = 0; vsyncSub30 = 0;
     phaseStats.idle = { n: 0, dtSum: 0 };
     phaseStats.touch = { n: 0, dtSum: 0 };
+    for (const k of Object.keys(passStats)) {
+      passStats[k].gpuNsSum = 0;
+      passStats[k].gpuSamples = 0;
+      passStats[k].lastGpuMs = 0;
+    }
     sessionStartTs = performance.now();
   }
 
@@ -183,20 +249,47 @@
     const recName = PRESETS[recTier].name;
     const simStr = gfxState.f14Sim ? ' | F14Sim:ON' : '';
 
+    // Per-pass hardware GPU ms & estimated fill-rate breakdown
+    let totHwGpuMs = 0;
+    let hasHwTimer = false;
+    const basePx = Math.max(2.6, Math.min(ch, cw * 1.2) / 900 * (gfxState.ps || 3.85)) * 0.87;
+    const passLines = [];
+    for (const name of PASS_ORDER) {
+      const st = passStats[name];
+      if (!st || st.lastVerts === 0) continue;
+      const hwAvg = st.gpuSamples > 0 ? (st.gpuNsSum / st.gpuSamples) / 1e6 : null;
+      if (hwAvg !== null) {
+        hasHwTimer = true;
+        totHwGpuMs += hwAvg;
+      }
+      const isLinePass = name === 'Conn' || name === 'Const' || name === 'Hairs';
+      const dia = basePx * (st.pointMul || 1.0);
+      const mpShaded = isLinePass
+        ? ((st.lastVerts * 0.5 * 35) / 1e6).toFixed(2)
+        : ((st.lastVerts * 0.7854 * dia * dia) / 1e6).toFixed(2);
+      const gpuStr = hwAvg !== null ? `${hwAvg.toFixed(2)} ms HW` : `~${mpShaded} MPix fill`;
+      passLines.push(`  ${name.padEnd(9)}: ${st.lastVerts.toLocaleString().padStart(7)} v | ${gpuStr} (${mpShaded} MPix)`);
+    }
+
+    const gpuLine = hasHwTimer
+      ? `CPU/GPU  : CPU ${avgCpu.toFixed(2)} ms | GPU HW ${totHwGpuMs.toFixed(2)} ms | Vsync/Wait ${Math.max(0, avgDt - avgCpu - totHwGpuMs).toFixed(2)} ms`
+      : `CPU/GPU  : CPU ${avgCpu.toFixed(2)} ms | Frame-CPU ${Math.max(0, avgDt - avgCpu).toFixed(2)} ms (no EXT_timer)`;
+
     return [
-      `=== GRAND LILIES WASM PROFILER (${durSec}s | ${allDt.length} frames) ===`,
-      `Engine   : ${wasmMem ? 'RUST + WASM' : 'PURE JS'} | ${ctxType} (AA:${ctxAttrs.antialias ? 'on' : 'off'})`,
+      `=== GRAND LILIES WASM PROFILER [${BUILD_VER}] (${durSec}s | ${allDt.length} frames) ===`,
+      `Engine   : RUST + WASM | ${ctxType} (AA:${ctxAttrs.antialias ? 'on' : 'off'}) | Timer:${timerExt ? 'HW' : 'none'}`,
       `GPU      : ${gpuRenderer}${ramStr}`,
       `Gfx Mode : ${gfxState.tier.toUpperCase()} (Rec: ${recName}) | DPR ${gfxState.dpr}x | Dens ${gfxState.density}% | uPs ${gfxState.ps.toFixed(2)} | Glow:${gfxState.glow ? 'on' : 'off'} Hairs:${gfxState.hairs ? 'on' : 'off'} Halo:${gfxState.halo ? 'on' : 'off'}${simStr}`,
       `Viewport : ${window.innerWidth}x${window.innerHeight} CSS | Canvas: ${cw}x${ch} (${mpix} MP @ ${effDpr}x DPR)`,
       `FPS      : ${(1000 / avgDt).toFixed(1)} avg | 1% low: ${(1000 / (p99 || 1)).toFixed(1)} | P50: ${(1000 / (p50 || 1)).toFixed(1)}`,
       `Frame ms : ${avgDt.toFixed(2)} avg | P50: ${p50.toFixed(2)} | P95: ${p95.toFixed(2)} | P99: ${p99.toFixed(2)}`,
-      `CPU/GPU  : CPU ${avgCpu.toFixed(2)} ms | GPU ${Math.max(0, avgDt - avgCpu).toFixed(2)} ms (est)`,
+      gpuLine,
       `Vsync    : <=16.7ms: ${((vsync60 / n) * 100).toFixed(0)}% | 16.7-33.3ms: ${((vsync30 / n) * 100).toFixed(0)}% | >33.3ms: ${((vsyncSub30 / n) * 100).toFixed(0)}%`,
       `Phases   : Idle: ${idleAvg} | Touch/Interact: ${touchAvg}`,
       `Startup  : Wasm Gen ${genStr} | First Frame ${bootStr}`,
       `Memory   : WASM ${wasmMb} | JS Heap ${jsHeap} | VRAM ${(vramBytes / 1048576).toFixed(2)} MB (${vramBufs.length} bufs)`,
       `Geometry : ${lastDraws} draws | ${lastVerts.toLocaleString()} verts/frame`,
+      ...passLines,
     ].join('\n');
   }
 
@@ -225,7 +318,7 @@
   // 6. Floating HUD + Interactive Graphics Tuning Drawer
   const hud = document.createElement('div');
   hud.style.cssText = [
-    'position:fixed;top:10px;right:10px;z-index:9999;max-width:326px',
+    'position:fixed;top:10px;right:10px;z-index:9999;max-width:334px',
     'background:rgba(8,12,20,0.86);backdrop-filter:blur(10px)',
     'border:1px solid rgba(255,255,255,0.18);border-radius:10px',
     'padding:8px 10px;color:#e8f2ff;font:10.5px/1.42 ui-monospace,SFMono-Regular,Menlo,monospace',
@@ -270,7 +363,7 @@
 
   const pre = document.createElement('div');
   pre.style.cssText = 'white-space:pre;pointer-events:none;';
-  pre.textContent = 'HUD READY (booting...)';
+  pre.textContent = `HUD READY [${BUILD_VER}] (booting...)`;
 
   const bar = document.createElement('div');
   bar.style.cssText = 'display:flex;gap:4px;margin-top:6px;pointer-events:auto;';
@@ -431,7 +524,7 @@
 
     if (navigator.share) {
       try {
-        await navigator.share({ title: 'Grand Lilies — Wasm Profiler', text: report });
+        await navigator.share({ title: `Grand Lilies — Wasm Profiler [${BUILD_VER}]`, text: report });
         shareBtn.textContent = 'Shared ✓';
         shareBtn.style.background = 'rgba(34,160,90,0.75)';
       } catch (_) {
@@ -441,7 +534,7 @@
       shareBtn.textContent = 'Copied ✓';
       shareBtn.style.background = 'rgba(34,160,90,0.75)';
     } else {
-      const title = encodeURIComponent(`[Benchmark] ${gpuRenderer} (${gfxState.tier.toUpperCase()})`);
+      const title = encodeURIComponent(`[Benchmark ${BUILD_VER}] ${gpuRenderer} (${gfxState.tier.toUpperCase()})`);
       const body = encodeURIComponent('```\n' + report + '\n```');
       window.open(`https://github.com/justkshitiz/GrandLilies/issues/new?title=${title}&body=${body}`, '_blank', 'noopener');
       shareBtn.textContent = 'Opened ✓';
@@ -491,16 +584,25 @@
   const origRAF = window.requestAnimationFrame;
   window.requestAnimationFrame = function (cb) {
     return origRAF.call(window, function (now) {
+      if (hudVisible) pollTimerQueries();
       frameDraws = 0;
       frameVerts = 0;
+      for (const k of Object.keys(passStats)) {
+        passStats[k].draws = 0;
+        passStats[k].verts = 0;
+      }
 
       const c0 = performance.now();
       cb(now);
+      closeActiveTimerQuery();
       const cpuMs = performance.now() - c0;
 
       if (firstFrameMs === null) firstFrameMs = performance.now() - tBoot0;
       lastDraws = frameDraws;
       lastVerts = frameVerts;
+      for (const k of Object.keys(passStats)) {
+        passStats[k].lastVerts = passStats[k].verts;
+      }
 
       if (prevNow > 0) {
         const dt = now - prevNow;
@@ -528,12 +630,24 @@
         const wasmMb = wasmMem ? (wasmMem.buffer.byteLength / 1048576).toFixed(1) : '0.0';
         const simTag = gfxState.f14Sim ? ' [SIM]' : '';
 
+        // Find heaviest pass in real time
+        let topPass = '';
+        let topMs = -1;
+        for (const name of PASS_ORDER) {
+          const st = passStats[name];
+          if (st && st.gpuSamples > 0) {
+            const m = (st.gpuNsSum / st.gpuSamples) / 1e6;
+            if (m > topMs) { topMs = m; topPass = `${name} ${m.toFixed(1)}ms`; }
+          }
+        }
+        const geomExtra = topPass ? ` | Top:${topPass}` : '';
+
         pre.textContent =
-          `FPS  : ${(1000 / avgDt).toFixed(1)} (1% low: ${(1000 / worstDt).toFixed(1)})${simTag}\n` +
+          `FPS  : ${(1000 / avgDt).toFixed(1)} (1% low: ${(1000 / worstDt).toFixed(1)}) [${BUILD_VER}]${simTag}\n` +
           `FRAME: ${avgDt.toFixed(2)} ms | CPU: ${avgCpu.toFixed(2)} ms\n` +
           `GFX  : ${gfxState.tier.toUpperCase()} (${gfxState.dpr}x | ${gfxState.density}% | Rec:${PRESETS[recTier].name})\n` +
           `MEM  : WASM ${wasmMb}MB | VRAM ${(vramBytes / 1048576).toFixed(1)}MB\n` +
-          `GEOM : ${lastDraws} draws | ${lastVerts.toLocaleString()} v/f`;
+          `GEOM : ${lastDraws} draws | ${lastVerts.toLocaleString()} v/f${geomExtra}`;
       }
     });
   };

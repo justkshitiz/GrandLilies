@@ -1,4 +1,4 @@
-import init, { SceneEngine } from './pkg/grand_lilies.js?v=2';
+import init, { SceneEngine } from './pkg/grand_lilies.js?v=3';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
@@ -858,6 +858,7 @@ void main(){
     gl.uniform1f(U.uSoft, 0.0);
     gl.uniform1f(U.uAlpha, 1);
     gl.uniform1f(U.uBias, 0);
+    if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Pts', 1.0 * densBoost);
     bind(B.pts.b);
     gl.drawArrays(gl.POINTS, 0, Math.floor(B.pts.n * densFrac));
 
@@ -865,15 +866,18 @@ void main(){
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
     gl.uniform1f(U.uAlpha, 0.24);
+    if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Conn', 1.0);
     bind(B.conn.b);
     gl.drawArrays(gl.LINES, 0, B.conn.n);
 
     gl.uniform1f(U.uAlpha, 1.0);
+    if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Const', 1.0);
     bind(B.constLines.b);
     gl.drawArrays(gl.LINES, 0, B.constLines.n);
 
     if (gfx.halo !== false) {
       gl.uniform1f(U.uAlpha, 0.68);
+      if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Halo', 0.85);
       bind(B.halo.b);
       gl.drawArrays(gl.POINTS, 0, B.halo.n);
     }
@@ -881,6 +885,7 @@ void main(){
     if (gfx.hairs !== false) {
       gl.uniform1f(U.uAlpha, 0.74);
       gl.uniform1f(U.uBias, 0.004);
+      if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Hairs', 1.0);
       bind(B.hair.b);
       gl.drawArrays(gl.LINES, 0, B.hair.n);
     }
@@ -891,6 +896,7 @@ void main(){
       gl.uniform1f(U.uSoft, 1.0);
       gl.uniform1f(U.uAlpha, 0.05 + 0.025 * bloomVal);
       gl.uniform1f(U.uBias, 0.002);
+      if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Glow', 2.3 * densBoost);
       bind(B.glow.b);
       gl.drawArrays(gl.POINTS, 0, Math.floor(B.glow.n * densFrac));
     }
@@ -901,6 +907,7 @@ void main(){
       gl.uniform1f(U.uSoft, 1.0);
       gl.uniform1f(U.uAlpha, 1.0);
       gl.uniform1f(U.uBias, 0.003);
+      if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Fireflies', 2.8);
       bind(ffBuf);
       gl.drawArrays(gl.POINTS, 0, MAX_FF);
     }
