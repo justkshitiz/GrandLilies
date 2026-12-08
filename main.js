@@ -1,4 +1,4 @@
-import init, { SceneEngine } from './pkg/grand_lilies.js?v=11';
+import init, { SceneEngine } from './pkg/grand_lilies.js?v=12';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
@@ -222,7 +222,7 @@ function showLoader() {
   document.body.appendChild(whisper);
 
   const cvs = document.getElementById('lily-confetti-cvs');
-  const ctx = cvs.getContext('2d', { alpha: true, desynchronized: true });
+  const ctx = cvs.getContext('2d', { alpha: true });
   let cw = 0, ch = 0, cdpr = 1;
 
   function resizeConfetti() {
@@ -451,7 +451,7 @@ async function boot() {
   const loader = showLoader();
   await new Promise(r => requestAnimationFrame(r));
 
-  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=11' });
+  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=12' });
   const t0 = performance.now();
   const engine = new SceneEngine();
   window.__BUILD_MS = performance.now() - t0;
@@ -462,7 +462,6 @@ async function boot() {
     alpha: false,
     depth: true,
     stencil: false,
-    desynchronized: true,
     preserveDrawingBuffer: false,
     powerPreference: 'high-performance',
   });
