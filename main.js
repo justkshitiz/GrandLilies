@@ -1,4 +1,4 @@
-import init, { SceneEngine } from './pkg/grand_lilies.js?v=13';
+import init, { SceneEngine } from './pkg/grand_lilies.js?v=14';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
@@ -451,7 +451,7 @@ async function boot() {
   const loader = showLoader();
   await new Promise(r => requestAnimationFrame(r));
 
-  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=13' });
+  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=14' });
   const t0 = performance.now();
   const engine = new SceneEngine();
   window.__BUILD_MS = performance.now() - t0;
@@ -733,11 +733,7 @@ void main(){
       float openFrac = (partType < 1.5)
         ? smoothstep(clamp(u, 0.0, 1.0) * 0.28, 0.65 + clamp(u, 0.0, 1.0) * 0.35, localOpen)
         : smoothstep(0.14, 0.96, localOpen);
-      // Hairs store shift_base in aBudCol; surface points store shift_base in aVec
-      vec3 shiftBase = (mode > 0.5 && mode < 1.5 || length(aVec) > 0.0001 && partType < 1.5 && abs(aVec.y - aBudCol.y) < 0.01)
-        ? aBudCol
-        : aVec;
-      p = mix(aCenter, p, openFrac) + shiftBase * sOff;
+      p = mix(aCenter, p, openFrac) + aVec * sOff;
       if (localGrand > 0.001) {
         p += aAxis * localGrand;
       }
@@ -931,9 +927,8 @@ void main(){
   vec2 c = gl_PointCoord * 2.0 - 1.0;
   float r2 = dot(c, c);
   if (r2 > 1.0) discard;
-  float oneMinus = 1.0 - r2;
   float shade = 1.08 - 0.32 * r2;
-  float halo = oneMinus * oneMinus * (1.0 - 0.36 * r2);
+  float halo = 1.0 / (1.0 + r2 * (2.5 + 3.125 * r2));
   fragColor = vec4(vC0.rgb * shade + vGlowCol.rgb * halo, vC0.a);
 }`;
 
@@ -1426,7 +1421,7 @@ void main(){
     gl.uniform1f(fxU.uPointMul, 1.0);
     gl.uniform1f(fxU.uSoft, 0.0);
     gl.uniform1f(fxU.uBias, 0.0);
-    gl.uniform1f(fxU.uAlpha, 0.28);
+    gl.uniform1f(fxU.uAlpha, 0.17);
     if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Conn', 1.0);
     gl.bindVertexArray(B.conn.vao);
     gl.drawArrays(gl.LINES, 0, B.conn.n);
