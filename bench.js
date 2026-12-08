@@ -1,5 +1,5 @@
 (() => {
-  const BUILD_VER = 'v8';
+  const BUILD_VER = 'v9';
   window.__LILY_BUILD = BUILD_VER;
 
   const tBoot0 = performance.now();
@@ -7,17 +7,18 @@
   let wasmMem = null;
   let glRef = null;
   let timerExt = null;
+  let isWebGL2Timer = false;
   let gpuRenderer = 'Unknown GPU';
   let ctxType = 'WebGL';
   let ctxAttrs = {};
 
-  // 1. Hardware Tier Detection & Exposed Graphics Settings (100% of visuals preserved)
+  // 1. Hardware Tier Detection & Exposed Graphics Settings
   const PRESETS = {
-    lite:     { name: 'Lite',     dpr: 1.45, density: 80,  ps: 3.95, glow: true, hairs: true, halo: true, maxZoom: 50, f14Sim: false },
-    f14:      { name: 'F14',      dpr: 1.75, density: 100, ps: 3.90, glow: true, hairs: true, halo: true, maxZoom: 60, f14Sim: false },
-    balanced: { name: 'Balanced', dpr: 1.65, density: 90,  ps: 3.90, glow: true, hairs: true, halo: true, maxZoom: 50, f14Sim: false },
-    ultra:    { name: 'Ultra',    dpr: 2.00, density: 100, ps: 3.85, glow: true, hairs: true, halo: true, maxZoom: 50, f14Sim: false },
-    extreme:  { name: 'Extreme',  dpr: 3.00, density: 100, ps: 4.00, glow: true, hairs: true, halo: true, maxZoom: 80, f14Sim: false },
+    lite:     { name: 'Lite',     dpr: 1.45, density: 80,  ps: 3.95, glow: true, maxZoom: 50, f14Sim: false },
+    f14:      { name: 'F14',      dpr: 1.75, density: 100, ps: 3.90, glow: true, maxZoom: 60, f14Sim: false },
+    balanced: { name: 'Balanced', dpr: 1.65, density: 90,  ps: 3.90, glow: true, maxZoom: 50, f14Sim: false },
+    ultra:    { name: 'Ultra',    dpr: 2.00, density: 100, ps: 3.85, glow: true, maxZoom: 50, f14Sim: false },
+    extreme:  { name: 'Extreme',  dpr: 3.00, density: 100, ps: 4.00, glow: true, maxZoom: 80, f14Sim: false },
   };
 
   function detectRecommendedTier(rendererStr) {
@@ -34,7 +35,7 @@
     return 'ultra';
   }
 
-  const STORAGE_KEY = 'grand_lilies_gfx_v3';
+  const STORAGE_KEY = 'grand_lilies_gfx_v9';
   let recTier = detectRecommendedTier('');
   let gfxState = { ...PRESETS[recTier], tier: recTier, manual: false };
 
@@ -82,7 +83,7 @@
     },
   };
 
-  // 2. Hook Wasm Memory & WebGL Context + Hardware Timer Query Extension
+  // 2. Hook Wasm Memory & WebGL2 Context + Hardware Timer Query Extension
   const wrapInst = (orig) => orig && async function (...args) {
     const res = await orig.apply(this, args);
     const inst = res?.instance || res;
@@ -100,7 +101,14 @@
       glRef = ctx;
       ctxType = type.toUpperCase();
       ctxAttrs = attrs || {};
-      timerExt = ctx.getExtension('EXT_disjoint_timer_query') || null;
+      const ext2 = ctx.getExtension('EXT_disjoint_timer_query_webgl2');
+      if (ext2) {
+        timerExt = ext2;
+        isWebGL2Timer = true;
+      } else {
+        timerExt = ctx.getExtension('EXT_disjoint_timer_query') || null;
+        isWebGL2Timer = false;
+      }
       const dbg = ctx.getExtension('WEBGL_debug_renderer_info');
       if (dbg) {
         gpuRenderer = ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || gpuRenderer;
@@ -125,7 +133,7 @@
   let activePass = 'Other';
   let openTimerQuery = null;
 
-  const PASS_ORDER = ['Pts', 'Conn', 'Const', 'Halo', 'Hairs', 'Glow', 'Fireflies'];
+  const PASS_ORDER = ['Pts', 'Conn', 'Const', 'Glow', 'Fireflies'];
   const passStats = {};
   for (const name of PASS_ORDER) {
     passStats[name] = { draws: 0, verts: 0, lastVerts: 0, gpuNsSum: 0, gpuSamples: 0, lastGpuMs: 0, pointMul: 1.0 };
@@ -134,7 +142,11 @@
 
   function closeActiveTimerQuery() {
     if (!timerExt || !openTimerQuery || !glRef) return;
-    timerExt.endQueryEXT(timerExt.TIME_ELAPSED_EXT);
+    if (isWebGL2Timer) {
+      glRef.endQuery(timerExt.TIME_ELAPSED_EXT);
+    } else {
+      timerExt.endQueryEXT(timerExt.TIME_ELAPSED_EXT);
+    }
     pendingQueries.push(openTimerQuery);
     openTimerQuery = null;
   }
@@ -144,11 +156,15 @@
     const disjoint = glRef.getParameter(timerExt.GPU_DISJOINT_EXT);
     while (pendingQueries.length > 0) {
       const item = pendingQueries[0];
-      const avail = timerExt.getQueryObjectEXT(item.q, timerExt.QUERY_RESULT_AVAILABLE_EXT);
+      const avail = isWebGL2Timer
+        ? glRef.getQueryParameter(item.q, glRef.QUERY_RESULT_AVAILABLE)
+        : timerExt.getQueryObjectEXT(item.q, timerExt.QUERY_RESULT_AVAILABLE_EXT);
       if (!avail) break;
       pendingQueries.shift();
       if (!disjoint) {
-        const ns = timerExt.getQueryObjectEXT(item.q, timerExt.QUERY_RESULT_EXT);
+        const ns = isWebGL2Timer
+          ? glRef.getQueryParameter(item.q, glRef.QUERY_RESULT)
+          : timerExt.getQueryObjectEXT(item.q, timerExt.QUERY_RESULT_EXT);
         const st = passStats[item.pass];
         if (st && ns >= 0 && ns < 2e8) {
           st.gpuNsSum += ns;
@@ -156,7 +172,11 @@
           st.lastGpuMs = ns / 1e6;
         }
       }
-      timerExt.deleteQueryEXT(item.q);
+      if (isWebGL2Timer) {
+        glRef.deleteQuery(item.q);
+      } else {
+        timerExt.deleteQueryEXT(item.q);
+      }
     }
   }
 
@@ -169,10 +189,23 @@
     }
     passStats[activePass].pointMul = pointMul;
     if (timerExt && glRef && pendingQueries.length < 48) {
-      const q = timerExt.createQueryEXT();
-      timerExt.beginQueryEXT(timerExt.TIME_ELAPSED_EXT, q);
-      openTimerQuery = { pass: activePass, q };
+      if (isWebGL2Timer) {
+        const q = glRef.createQuery();
+        glRef.beginQuery(timerExt.TIME_ELAPSED_EXT, q);
+        openTimerQuery = { pass: activePass, q };
+      } else {
+        const q = timerExt.createQueryEXT();
+        timerExt.beginQueryEXT(timerExt.TIME_ELAPSED_EXT, q);
+        openTimerQuery = { pass: activePass, q };
+      }
     }
+  };
+
+  let curBloom = 0.0, curZoom = 1.0, curIntro = true;
+  window.__LILY_BENCH_STATE = (bloomVal, zoomVal, isIntro) => {
+    curBloom = bloomVal;
+    curZoom = zoomVal;
+    curIntro = isIntro;
   };
 
   function installGLHooks(Proto) {
@@ -199,7 +232,7 @@
   installGLHooks(window.WebGLRenderingContext?.prototype);
   installGLHooks(window.WebGL2RenderingContext?.prototype);
 
-  // 4. Interaction & Rolling Metrics
+  // 4. Interaction, Stage & Rolling Metrics
   let activePointers = 0;
   let lastTouchTs = 0;
   window.addEventListener('pointerdown', () => { activePointers++; lastTouchTs = performance.now(); }, { capture: true, passive: true });
@@ -209,6 +242,12 @@
   const rollingDt = [], rollingCpu = [], allDt = [];
   let vsync60 = 0, vsync30 = 0, vsyncSub30 = 0;
   const phaseStats = { idle: { n: 0, dtSum: 0 }, touch: { n: 0, dtSum: 0 } };
+  const stageStats = {
+    bud: { n: 0, dtSum: 0 },
+    bloom: { n: 0, dtSum: 0 },
+    grand: { n: 0, dtSum: 0 },
+    zoomed: { n: 0, dtSum: 0 },
+  };
   let sessionStartTs = performance.now();
 
   function resetStats() {
@@ -216,6 +255,10 @@
     vsync60 = 0; vsync30 = 0; vsyncSub30 = 0;
     phaseStats.idle = { n: 0, dtSum: 0 };
     phaseStats.touch = { n: 0, dtSum: 0 };
+    stageStats.bud = { n: 0, dtSum: 0 };
+    stageStats.bloom = { n: 0, dtSum: 0 };
+    stageStats.grand = { n: 0, dtSum: 0 };
+    stageStats.zoomed = { n: 0, dtSum: 0 };
     for (const k of Object.keys(passStats)) {
       passStats[k].gpuNsSum = 0;
       passStats[k].gpuSamples = 0;
@@ -224,14 +267,22 @@
     sessionStartTs = performance.now();
   }
 
+  function fmtBucket(b) {
+    return b.n ? `${(1000 / (b.dtSum / b.n)).toFixed(1)} FPS (${b.n}f)` : 'N/A';
+  }
+
   function buildReport() {
     const durSec = ((performance.now() - sessionStartTs) / 1000).toFixed(1);
     const sorted = [...allDt].sort((a, b) => a - b);
     const n = sorted.length || 1;
     const avgDt = allDt.reduce((a, b) => a + b, 0) / n;
+    const variance = allDt.reduce((acc, x) => acc + (x - avgDt) * (x - avgDt), 0) / n;
+    const stdDev = Math.sqrt(variance);
     const p50 = sorted[Math.floor(n * 0.50)] || 0;
+    const p90 = sorted[Math.floor(n * 0.90)] || 0;
     const p95 = sorted[Math.floor(n * 0.95)] || 0;
     const p99 = sorted[Math.min(n - 1, Math.floor(n * 0.98))] || 0;
+    const maxDt = sorted[n - 1] || 0;
     const avgCpu = rollingCpu.length ? rollingCpu.reduce((a, b) => a + b, 0) / rollingCpu.length : 0;
 
     const cv = glRef?.canvas;
@@ -239,8 +290,6 @@
     const mpix = ((cw * ch) / 1e6).toFixed(2);
     const effDpr = cv && window.innerWidth ? (cw / window.innerWidth).toFixed(2) : '?';
 
-    const idleAvg = phaseStats.idle.n ? (1000 / (phaseStats.idle.dtSum / phaseStats.idle.n)).toFixed(1) + ` FPS (${phaseStats.idle.n}f)` : 'N/A';
-    const touchAvg = phaseStats.touch.n ? (1000 / (phaseStats.touch.dtSum / phaseStats.touch.n)).toFixed(1) + ` FPS (${phaseStats.touch.n}f)` : 'N/A';
     const jsHeap = performance.memory ? (performance.memory.usedJSHeapSize / 1048576).toFixed(1) + ' MB' : 'N/A';
     const wasmMb = wasmMem ? (wasmMem.buffer.byteLength / 1048576).toFixed(1) + ' MB' : '0.0 MB';
     const genStr = window.__BUILD_MS !== undefined ? `${window.__BUILD_MS.toFixed(1)} ms` : 'N/A';
@@ -249,7 +298,6 @@
     const recName = PRESETS[recTier].name;
     const simStr = gfxState.f14Sim ? ' | F14Sim:ON' : '';
 
-    // Per-pass hardware GPU ms & estimated fill-rate breakdown
     let totHwGpuMs = 0;
     let hasHwTimer = false;
     const basePx = Math.max(2.6, Math.min(ch, cw * 1.2) / 900 * (gfxState.ps || 3.85)) * 0.87;
@@ -262,13 +310,13 @@
         hasHwTimer = true;
         totHwGpuMs += hwAvg;
       }
-      const isLinePass = name === 'Conn' || name === 'Const' || name === 'Hairs';
+      const isLinePass = name === 'Conn' || name === 'Const';
       const dia = basePx * (st.pointMul || 1.0);
       const mpShaded = isLinePass
         ? ((st.lastVerts * 0.5 * 35) / 1e6).toFixed(2)
         : ((st.lastVerts * 0.7854 * dia * dia) / 1e6).toFixed(2);
-      const gpuStr = hwAvg !== null ? `${hwAvg.toFixed(2)} ms HW` : `~${mpShaded} MPix fill`;
-      passLines.push(`  ${name.padEnd(9)}: ${st.lastVerts.toLocaleString().padStart(7)} v | ${gpuStr} (${mpShaded} MPix)`);
+      const gpuStr = hwAvg !== null ? `${hwAvg.toFixed(2)} ms HW (${st.gpuSamples}s)` : `~${mpShaded} MPix fill`;
+      passLines.push(`  ${name.padEnd(9)}: ${st.lastVerts.toLocaleString().padStart(7)} v | ${gpuStr} [${mpShaded} MPix]`);
     }
 
     const gpuLine = hasHwTimer
@@ -277,15 +325,16 @@
 
     return [
       `=== GRAND LILIES WASM PROFILER [${BUILD_VER}] (${durSec}s | ${allDt.length} frames) ===`,
-      `Engine   : RUST + WASM | ${ctxType} (AA:${ctxAttrs.antialias ? 'on' : 'off'}) | Timer:${timerExt ? 'HW' : 'none'}`,
+      `Engine   : RUST + WASM | ${ctxType} (AA:${ctxAttrs.antialias ? 'on' : 'off'}) | Timer:${timerExt ? (isWebGL2Timer ? 'HW-GL2' : 'HW-GL1') : 'none'}`,
       `GPU      : ${gpuRenderer}${ramStr}`,
-      `Gfx Mode : ${gfxState.tier.toUpperCase()} (Rec: ${recName}) | DPR ${gfxState.dpr}x | Dens ${gfxState.density}% | uPs ${gfxState.ps.toFixed(2)} | Glow:${gfxState.glow ? 'on' : 'off'} Hairs:${gfxState.hairs ? 'on' : 'off'} Halo:${gfxState.halo ? 'on' : 'off'}${simStr}`,
+      `Gfx Mode : ${gfxState.tier.toUpperCase()} (Rec: ${recName}) | DPR ${gfxState.dpr}x | Dens ${gfxState.density}% | uPs ${gfxState.ps.toFixed(2)} | Glow:${gfxState.glow ? 'on' : 'off'}${simStr}`,
       `Viewport : ${window.innerWidth}x${window.innerHeight} CSS | Canvas: ${cw}x${ch} (${mpix} MP @ ${effDpr}x DPR)`,
       `FPS      : ${(1000 / avgDt).toFixed(1)} avg | 1% low: ${(1000 / (p99 || 1)).toFixed(1)} | P50: ${(1000 / (p50 || 1)).toFixed(1)}`,
-      `Frame ms : ${avgDt.toFixed(2)} avg | P50: ${p50.toFixed(2)} | P95: ${p95.toFixed(2)} | P99: ${p99.toFixed(2)}`,
+      `Frame ms : ${avgDt.toFixed(2)} avg (±${stdDev.toFixed(2)}ms) | P50: ${p50.toFixed(2)} | P90: ${p90.toFixed(2)} | P95: ${p95.toFixed(2)} | P99: ${p99.toFixed(2)} | Max: ${maxDt.toFixed(1)}`,
       gpuLine,
-      `Vsync    : <=16.7ms: ${((vsync60 / n) * 100).toFixed(0)}% | 16.7-33.3ms: ${((vsync30 / n) * 100).toFixed(0)}% | >33.3ms: ${((vsyncSub30 / n) * 100).toFixed(0)}%`,
-      `Phases   : Idle: ${idleAvg} | Touch/Interact: ${touchAvg}`,
+      `Vsync    : <=16.7ms: ${((vsync60 / n) * 100).toFixed(0)}% (${vsync60}f) | 16.7-33.3ms: ${((vsync30 / n) * 100).toFixed(0)}% (${vsync30}f) | >33.3ms: ${((vsyncSub30 / n) * 100).toFixed(0)}% (${vsyncSub30}f)`,
+      `Phases   : Idle: ${fmtBucket(phaseStats.idle)} | Touch/Interact: ${fmtBucket(phaseStats.touch)}`,
+      `Stages   : Bud: ${fmtBucket(stageStats.bud)} | Bloom: ${fmtBucket(stageStats.bloom)} | Grand: ${fmtBucket(stageStats.grand)} | Zoom>2.6x: ${fmtBucket(stageStats.zoomed)}`,
       `Startup  : Wasm Gen ${genStr} | First Frame ${bootStr}`,
       `Memory   : WASM ${wasmMb} | JS Heap ${jsHeap} | VRAM ${(vramBytes / 1048576).toFixed(2)} MB (${vramBufs.length} bufs)`,
       `Geometry : ${lastDraws} draws | ${lastVerts.toLocaleString()} verts/frame`,
@@ -445,14 +494,8 @@
   const togRow = document.createElement('div');
   togRow.style.cssText = 'display:flex;gap:4px;margin-bottom:6px;';
   const glowBtn = mkBtn('Glow', 'rgba(255,255,255,0.12)');
-  const hairBtn = mkBtn('Hairs', 'rgba(255,255,255,0.12)');
-  const haloBtn = mkBtn('Halo', 'rgba(255,255,255,0.12)');
   glowBtn.addEventListener('click', (e) => { e.stopPropagation(); window.__LILY_GFX.patch({ glow: !gfxState.glow }); });
-  hairBtn.addEventListener('click', (e) => { e.stopPropagation(); window.__LILY_GFX.patch({ hairs: !gfxState.hairs }); });
-  haloBtn.addEventListener('click', (e) => { e.stopPropagation(); window.__LILY_GFX.patch({ halo: !gfxState.halo }); });
   togRow.appendChild(glowBtn);
-  togRow.appendChild(hairBtn);
-  togRow.appendChild(haloBtn);
   tuneBox.appendChild(togRow);
 
   const simRow = document.createElement('div');
@@ -496,10 +539,6 @@
     psLbl.innerHTML = `<span>Dot Size (uPs): <b>${gfxState.ps.toFixed(2)}</b></span><span style="color:#7dd3fc">Rec: ${rec.ps.toFixed(2)}</span>`;
     glowBtn.textContent = `Glow:${gfxState.glow ? 'ON' : 'OFF'}`;
     glowBtn.style.background = gfxState.glow ? 'rgba(59,130,246,0.55)' : 'rgba(255,255,255,0.08)';
-    hairBtn.textContent = `Hairs:${gfxState.hairs ? 'ON' : 'OFF'}`;
-    hairBtn.style.background = gfxState.hairs ? 'rgba(59,130,246,0.55)' : 'rgba(255,255,255,0.08)';
-    haloBtn.textContent = `Halo:${gfxState.halo ? 'ON' : 'OFF'}`;
-    haloBtn.style.background = gfxState.halo ? 'rgba(59,130,246,0.55)' : 'rgba(255,255,255,0.08)';
     f14SimBtn.textContent = `F14 Sim: ${gfxState.f14Sim ? 'ON' : 'OFF'}`;
     f14SimBtn.style.background = gfxState.f14Sim ? 'rgba(245,158,11,0.78)' : 'rgba(245,158,11,0.22)';
   };
@@ -584,7 +623,6 @@
   const origRAF = window.requestAnimationFrame;
   window.requestAnimationFrame = function (cb) {
     return origRAF.call(window, function (now) {
-      
       frameDraws = 0;
       frameVerts = 0;
       for (const k of Object.keys(passStats)) {
@@ -617,6 +655,13 @@
           const isInteracting = activePointers > 0 || (now - lastTouchTs) < 400;
           const bucket = isInteracting ? phaseStats.touch : phaseStats.idle;
           bucket.n++; bucket.dtSum += dt;
+
+          const stBucket = curBloom < 0.22 ? stageStats.bud : curBloom <= 0.84 ? stageStats.bloom : stageStats.grand;
+          stBucket.n++; stBucket.dtSum += dt;
+          if (curZoom > 2.6) {
+            stageStats.zoomed.n++;
+            stageStats.zoomed.dtSum += dt;
+          }
         }
       }
       prevNow = now;
@@ -631,7 +676,6 @@
         const wasmMb = wasmMem ? (wasmMem.buffer.byteLength / 1048576).toFixed(1) : '0.0';
         const simTag = gfxState.f14Sim ? ' [SIM]' : '';
 
-        // Find heaviest pass in real time
         let topPass = '';
         let topMs = -1;
         for (const name of PASS_ORDER) {
@@ -653,7 +697,7 @@
     });
   };
 
-  // 8. Silent Adaptive FPS Governor (protects auto-detected phones in power-saver/thermal load)
+  // 8. Silent Adaptive FPS Governor (protects auto-detected budget phones in power-saver/thermal load)
   let govStep = 0;
   setInterval(() => {
     if (gfxState.manual || gfxState.tier === 'ultra' || gfxState.tier === 'extreme' || rollingDt.length < 60) return;

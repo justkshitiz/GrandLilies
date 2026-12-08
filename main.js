@@ -1,4 +1,4 @@
-import init, { SceneEngine } from './pkg/grand_lilies.js?v=8';
+import init, { SceneEngine } from './pkg/grand_lilies.js?v=9';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
@@ -10,7 +10,7 @@ const STRIDE_U32 = 12;
 const STRIDE_BYTES = 48;
 
 async function boot() {
-  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=8' });
+  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=9' });
   const t0 = performance.now();
   const engine = new SceneEngine();
   window.__BUILD_MS = performance.now() - t0;
@@ -633,9 +633,7 @@ void main(){
 
   const B = {
     pts: uploadWasmBuf(engine.pts_ptr(), engine.pts_len()),
-    hair: uploadWasmBuf(engine.hair_ptr(), engine.hair_len()),
     conn: uploadWasmBuf(engine.conn_ptr(), engine.conn_len()),
-    halo: uploadWasmBuf(engine.halo_ptr(), engine.halo_len()),
     glow: uploadWasmBuf(engine.glow_ptr(), engine.glow_len()),
     constLines: uploadWasmBuf(engine.const_lines_ptr(), engine.const_lines_len()),
   };
@@ -652,7 +650,7 @@ void main(){
   function getGfx() {
     return window.__LILY_GFX
       ? window.__LILY_GFX.get()
-      : { dpr: 2.0, density: 100, ps: 3.85, glow: true, hairs: true, halo: true, maxZoom: 50, manual: false, f14Sim: false };
+      : { dpr: 2.0, density: 100, ps: 3.85, glow: true, maxZoom: 50, manual: false, f14Sim: false };
   }
 
   let W, H, DPR;
@@ -962,13 +960,15 @@ void main(){
     gl.useProgram(PROG_FX.p);
     applyCommonUniforms(fxU, asp, baseF, constAlign, engraveScale, maliSim, psVal, hairVal);
 
+    if (window.__LILY_BENCH_STATE) window.__LILY_BENCH_STATE(bloomVal, zoom, autoIntro);
+
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
     gl.uniform1f(fxU.uPointMul, 1.0);
     gl.uniform1f(fxU.uSoft, 0.0);
     gl.uniform1f(fxU.uBias, 0.0);
-    gl.uniform1f(fxU.uAlpha, 0.24);
+    gl.uniform1f(fxU.uAlpha, 0.28);
     if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Conn', 1.0);
     gl.bindVertexArray(B.conn.vao);
     gl.drawArrays(gl.LINES, 0, B.conn.n);
@@ -977,21 +977,6 @@ void main(){
     if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Const', 1.0);
     gl.bindVertexArray(B.constLines.vao);
     gl.drawArrays(gl.LINES, 0, B.constLines.n);
-
-    if (gfx.halo !== false) {
-      gl.uniform1f(fxU.uAlpha, 0.68);
-      if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Halo', 0.85);
-      gl.bindVertexArray(B.halo.vao);
-      gl.drawArrays(gl.POINTS, 0, B.halo.n);
-    }
-
-    if (gfx.hairs !== false) {
-      gl.uniform1f(fxU.uAlpha, 0.74);
-      gl.uniform1f(fxU.uBias, 0.004);
-      if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Hairs', 1.0);
-      gl.bindVertexArray(B.hair.vao);
-      gl.drawArrays(gl.LINES, 0, B.hair.n);
-    }
 
     if (gfx.glow !== false) {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);

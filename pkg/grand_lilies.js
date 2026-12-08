@@ -70,34 +70,6 @@ export class SceneEngine {
         const ret = wasm.sceneengine_glow_ptr(this.__wbg_ptr);
         return ret >>> 0;
     }
-    /**
-     * @returns {number}
-     */
-    hair_len() {
-        const ret = wasm.sceneengine_hair_len(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * @returns {number}
-     */
-    hair_ptr() {
-        const ret = wasm.sceneengine_hair_ptr(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * @returns {number}
-     */
-    halo_len() {
-        const ret = wasm.sceneengine_halo_len(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * @returns {number}
-     */
-    halo_ptr() {
-        const ret = wasm.sceneengine_halo_ptr(this.__wbg_ptr);
-        return ret >>> 0;
-    }
     constructor() {
         const ret = wasm.sceneengine_new();
         this.__wbg_ptr = ret;
@@ -309,7 +281,7 @@ async function __wbg_init_once(module_or_path) {
     }
 
     if (module_or_path === undefined) {
-        module_or_path = new URL('grand_lilies_bg.wasm?v=8', import.meta.url);
+        module_or_path = new URL('grand_lilies_bg.wasm?v=9', import.meta.url);
     }
     const imports = __wbg_get_imports();
 
