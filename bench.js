@@ -1,5 +1,5 @@
 (() => {
-  const BUILD_VER = 'v3';
+  const BUILD_VER = 'v5';
   window.__LILY_BUILD = BUILD_VER;
 
   const tBoot0 = performance.now();
@@ -584,7 +584,7 @@
   const origRAF = window.requestAnimationFrame;
   window.requestAnimationFrame = function (cb) {
     return origRAF.call(window, function (now) {
-      if (hudVisible) pollTimerQueries();
+      
       frameDraws = 0;
       frameVerts = 0;
       for (const k of Object.keys(passStats)) {
@@ -623,6 +623,7 @@
 
       if (hudVisible && now - lastUi > 350 && rollingDt.length > 5) {
         lastUi = now;
+        pollTimerQueries();
         const avgDt = rollingDt.reduce((a, b) => a + b, 0) / rollingDt.length;
         const sortedDt = [...rollingDt].sort((a, b) => b - a);
         const worstDt = sortedDt[Math.max(0, Math.floor(sortedDt.length * 0.02))];
@@ -655,7 +656,7 @@
   // 8. Silent Adaptive FPS Governor (protects auto-detected phones in power-saver/thermal load)
   let govStep = 0;
   setInterval(() => {
-    if (gfxState.manual || rollingDt.length < 45) return;
+    if (gfxState.manual || gfxState.tier === 'ultra' || gfxState.tier === 'extreme' || rollingDt.length < 60) return;
     const avgDt = rollingDt.reduce((a, b) => a + b, 0) / rollingDt.length;
     if (avgDt > 21.8 && govStep < 2) {
       govStep++;
