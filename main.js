@@ -1,4 +1,4 @@
-import init, { SceneEngine } from './pkg/grand_lilies.js?v=12';
+import init, { SceneEngine } from './pkg/grand_lilies.js?v=13';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
@@ -451,7 +451,7 @@ async function boot() {
   const loader = showLoader();
   await new Promise(r => requestAnimationFrame(r));
 
-  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=12' });
+  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=13' });
   const t0 = performance.now();
   const engine = new SceneEngine();
   window.__BUILD_MS = performance.now() - t0;
