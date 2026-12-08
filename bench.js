@@ -1,5 +1,5 @@
 (() => {
-  const BUILD_VER = 'v6';
+  const BUILD_VER = 'v7';
   window.__LILY_BUILD = BUILD_VER;
 
   const tBoot0 = performance.now();

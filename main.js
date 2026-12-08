@@ -1,4 +1,4 @@
-import init, { SceneEngine } from './pkg/grand_lilies.js?v=6';
+import init, { SceneEngine } from './pkg/grand_lilies.js?v=7';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
@@ -10,13 +10,14 @@ const STRIDE_U32 = 11;
 const STRIDE_BYTES = 44;
 
 async function boot() {
-  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=6' });
+  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=7' });
   const t0 = performance.now();
   const engine = new SceneEngine();
   window.__BUILD_MS = performance.now() - t0;
 
   const cv = document.getElementById('gl');
   const gl = cv.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: false });
+  gl.disable(gl.DITHER);
 
   function createEngravingTexture() {
     const size = 256;
@@ -41,7 +42,6 @@ async function boot() {
     ctx.scale(scaleX, 1.0);
     ctx.fillText(label, 0, 0);
 
-    // Subtle curved flourish & center diamond accent beneath the name
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
     ctx.lineWidth = 2.6;
     ctx.lineCap = 'round';
@@ -72,13 +72,13 @@ async function boot() {
     return tex;
   }
 
-  const VS = `#version 300 es
-in vec3 aPos;
-in vec4 aColMode;
-in vec4 aVecSeed;
-in vec4 aCenterGrp;
-in vec4 aAxisPt;
-in vec2 aMetaUL;
+  const VS_SHARED = `#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec4 aColMode;
+layout(location = 2) in vec4 aVecSeed;
+layout(location = 3) in vec4 aCenterGrp;
+layout(location = 4) in vec4 aAxisPt;
+layout(location = 5) in vec2 aMetaUL;
 
 uniform mat3 uR;
 uniform float uT, uBaseF, uZoom, uAsp, uPs, uPointMul, uSoft, uAlpha, uBias, uHair, uTouchAmt, uBloom, uConstAlign, uEngraveScale;
@@ -91,11 +91,23 @@ out vec4 vFx; // x: isPoint, y: baseGlow, z: uSoft, w: engraveFade
 const vec3 ROOT = vec3(0.0, -2.65, 0.0);
 const vec3 TIE = vec3(0.0, -1.68, 0.0);
 
+vec3 fastSin3(vec3 x) {
+  vec3 t = fract(x * 0.15915494 + 0.5) * 2.0 - 1.0;
+  vec3 y = 4.0 * t * (1.0 - abs(t));
+  return y * (0.775 + 0.225 * abs(y));
+}
+
 vec3 flow(vec3 p, float t){
   return vec3(
     sin(p.y*1.9 + t*0.55) + 0.6*sin(p.z*3.1 + p.x*1.3 + t*0.37),
     sin(p.x*2.2 + t*0.47 + 1.7) + 0.6*sin(p.z*2.7 - t*0.41 + p.y*0.9),
     sin(p.x*2.9 + p.y*1.1 + t*0.43) + 0.6*sin(p.y*2.5 - t*0.52));
+}
+
+vec3 fastFlow(vec3 p, float t){
+  vec3 a = fastSin3(vec3(p.y*1.9 + t*0.55, p.x*2.2 + t*0.47 + 1.7, p.x*2.9 + p.y*1.1 + t*0.43));
+  vec3 b = fastSin3(vec3(p.z*3.1 + p.x*1.3 + t*0.37, p.z*2.7 - t*0.41 + p.y*0.9, p.y*2.5 - t*0.52));
+  return a + 0.6 * b;
 }
 
 vec3 branchShiftFallback(vec3 center, float sOff) {
@@ -222,14 +234,45 @@ void main(){
   float L = aMetaUL.y;
 
   float tip = (mode > 0.5 && mode < 1.5) ? 1.0 : 0.0;
-  float isPoint = (mode > -0.2 && mode < 0.2 || mode > 1.5 || mode < -1.5) ? 1.0 : 0.0;
-
   float openT = clamp(uBloom / 0.62, 0.0, 1.0);
   float grandT = smoothstep(0.62, 1.0, uBloom);
-  float sOff = (group < 0.5) ? (-0.26 + 0.26 * openT + 0.22 * grandT) : (-0.32 + 0.16 * openT + 0.26 * grandT);
-
   float localOpen = (group > 0.5) ? smoothstep(0.62, 0.98, uBloom) : openT;
   float localGrand = (group > 0.5) ? smoothstep(0.82, 1.0, uBloom) * 0.6 : grandT;
+
+  // Compute alpha early and cull invisible vertices before expensive trig/matrix math
+  float a = uAlpha * (1.0 - 0.45 * tip);
+  if (mode > -1.5 && mode < -0.5) a *= (0.35 + 0.65 * openT + 0.20 * grandT);
+  if (mode > 1.5 && mode < 2.5) a *= (0.55 + 0.45 * sin(uT * 3.2 + s * 50.0)) * localOpen;
+  if (partType > 3.5 && partType < 4.5) a *= (0.30 + 0.70 * openT);
+  if (partType > 5.05 && partType < 5.15) a *= smoothstep(0.20, 0.34, uBloom);
+  if (partType > 5.15 && partType < 5.25) a *= smoothstep(0.26, 0.40, uBloom);
+  if (partType > 5.35 && partType < 5.5) a *= smoothstep(0.26, 0.44, uBloom);
+  if (partType > 5.6 && partType < 6.5) {
+    if (mode < -0.5) {
+      a = (0.14 + 0.56 * uConstAlign) * (0.35 + 0.65 * openT);
+    } else {
+      a *= (0.55 + 0.45 * openT) * (0.85 + 0.15 * uConstAlign);
+    }
+  }
+  if (partType > 6.5 && partType < 7.5) {
+    a = u;
+  }
+  if (partType > 7.5) {
+    float bVis = 0.42 + 0.58 * smoothstep(0.10, 0.62, openT);
+    if (group > 0.5) bVis *= smoothstep(0.58, 0.92, uBloom);
+    a = uAlpha * bVis * (0.86 + 0.14 * sin(uT * 3.5 + s * 31.0));
+  }
+  if (a < 0.004) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 0.0;
+    vC0 = vec4(0.0);
+    vGlowCol = vec4(0.0);
+    vFx = vec4(0.0);
+    return;
+  }
+
+  float isPoint = (mode > -0.2 && mode < 0.2 || mode > 1.5 || mode < -1.5) ? 1.0 : 0.0;
+  float sOff = (group < 0.5) ? (-0.26 + 0.26 * openT + 0.22 * grandT) : (-0.32 + 0.16 * openT + 0.26 * grandT);
 
   vec3 p = aPos;
   float dewFade = 1.0;
@@ -262,6 +305,7 @@ void main(){
           p += vec3(aVec.x * 0.14, aVec.y * 0.14 - 0.08 * cycle, 0.0) * cycle;
           dewFade = 1.0 - smoothstep(0.68, 0.98, cycle);
         }
+        a *= smoothstep(0.35, 0.85, localOpen) * dewFade;
       }
     }
   } else if (partType < 4.5) {
@@ -341,22 +385,22 @@ void main(){
   if (mode > 1.5 && mode < 2.5) {
     p += 0.065 * vec3(sin(uT*1.6 + s*41.0), cos(uT*1.3 + s*29.0) + 0.5*sin(uT*0.9 + s*17.0), cos(uT*1.5 + s*37.0));
   } else if (mode < -1.5) {
-    p += 0.015 * flow(p * 1.4, uT * 0.8);
+    p += 0.015 * fastFlow(p * 1.4, uT * 0.8);
   } else if (partType < 2.5) {
     float motionAmp = 0.65 + 0.35 * openT + 0.20 * grandT;
     p += 0.044 * motionAmp * flow(p, uT);
-    p += 0.012 * motionAmp * flow(p*3.7 + 4.0, uT*1.9);
-    p += 0.0035 * vec3(sin(uT*2.3 + s*90.0), cos(uT*2.9 + s*70.0), sin(uT*1.7 + s*50.0));
+    p += 0.012 * motionAmp * fastFlow(p*3.7 + 4.0, uT*1.9);
+    p += 0.0035 * fastSin3(vec3(uT*2.3 + s*90.0, uT*2.9 + s*70.0 + 1.5707963, uT*1.7 + s*50.0));
   } else if (partType < 4.5) {
-    p += 0.010 * flow(p * 1.5, uT * 0.85);
+    p += 0.010 * fastFlow(p * 1.5, uT * 0.85);
   } else if (partType < 5.6) {
-    p += 0.011 * flow(p * 1.2, uT * 0.75);
+    p += 0.011 * fastFlow(p * 1.2, uT * 0.75);
   }
 
   if (tip > 0.5) {
     float hairVis = (partType > 0.75 && partType < 2.5) ? (0.24 + 0.76 * localOpen + 0.18 * localGrand) : (0.55 + 0.45 * openT);
     vec3 hv = aVec * uHair * hairVis * (0.7 + 0.5*sin(uT*1.4 + s*40.0));
-    hv += length(aVec) * hairVis * 0.38 * vec3(sin(uT*2.1 + s*61.0), cos(uT*1.7 + s*47.0), sin(uT*1.3 + s*29.0));
+    hv += length(aVec) * hairVis * 0.38 * fastSin3(vec3(uT*2.1 + s*61.0, uT*1.7 + s*47.0 + 1.5707963, uT*1.3 + s*29.0));
     p += hv;
   }
 
@@ -369,7 +413,6 @@ void main(){
 
   float f = uBaseF * uZoom;
   float w = 9.2 - q.z;
-  vec2 ndc = vec2((q.x + uPan.x) * f / uAsp, (q.y + 0.22 + uPan.y) * f) / w;
 
   float baseGlow = 0.075 + 0.035 * grandT;
   if (partType > 1.1 && partType < 1.35) {
@@ -389,22 +432,25 @@ void main(){
   } else if (partType > 7.5) {
     baseGlow = aVec.z + 0.13 * sin(uT * 4.4 + s * 37.0);
   }
-  baseGlow *= (0.90 + 0.10 * sin(uT * 1.5 + s * 14.0));
+  baseGlow *= (0.90 + 0.10 * fastSin3(vec3(uT * 1.5 + s * 14.0, 0.0, 0.0)).x);
 
-  if (uTouchAmt > 0.001 && partType < 5.6) {
-    vec2 diff = (ndc - uTouchNDC) * vec2(uAsp, 1.0);
-    float d2 = dot(diff, diff);
-    float brush = uTouchAmt * exp(-d2 * 13.0);
-    float damp = 1.0 / max(1.0, uZoom * 0.45);
-    vec2 flutter = vec2(sin(uT * 2.8 + p.y * 3.5), cos(uT * 2.4 + p.x * 3.5)) * 0.016;
-    q.xy += (uTouchVel * 0.24 + flutter) * brush * damp * (1.0 + 1.35 * tip);
-    q.z -= brush * 0.045 * damp;
-    w = 9.2 - q.z;
-    baseGlow += brush * 0.28;
-  } else if (uTouchAmt > 0.001 && partType > 7.5) {
-    vec2 diff = (ndc - uTouchNDC) * vec2(uAsp, 1.0);
-    float brush = uTouchAmt * exp(-dot(diff, diff) * 14.0);
-    baseGlow += brush * 0.36;
+  if (uTouchAmt > 0.001) {
+    vec2 ndc = vec2((q.x + uPan.x) * f / uAsp, (q.y + 0.22 + uPan.y) * f) / w;
+    if (partType < 5.6) {
+      vec2 diff = (ndc - uTouchNDC) * vec2(uAsp, 1.0);
+      float d2 = dot(diff, diff);
+      float brush = uTouchAmt * exp(-d2 * 13.0);
+      float damp = 1.0 / max(1.0, uZoom * 0.45);
+      vec2 flutter = vec2(sin(uT * 2.8 + p.y * 3.5), cos(uT * 2.4 + p.x * 3.5)) * 0.016;
+      q.xy += (uTouchVel * 0.24 + flutter) * brush * damp * (1.0 + 1.35 * tip);
+      q.z -= brush * 0.045 * damp;
+      w = 9.2 - q.z;
+      baseGlow += brush * 0.28;
+    } else if (partType > 7.5) {
+      vec2 diff = (ndc - uTouchNDC) * vec2(uAsp, 1.0);
+      float brush = uTouchAmt * exp(-dot(diff, diff) * 14.0);
+      baseGlow += brush * 0.36;
+    }
   }
 
   gl_Position = vec4((q.x + uPan.x) * f / uAsp, (q.y + 0.22 + uPan.y) * f, (-q.z * 0.13 - uBias) * w, w);
@@ -423,30 +469,6 @@ void main(){
   }
   col *= (1.03 + 0.05 * grandT);
 
-  float a = uAlpha * (1.0 - 0.45*tip);
-  if (partType > 1.1 && partType < 1.35) a *= smoothstep(0.35, 0.85, localOpen) * dewFade;
-  if (mode > -1.5 && mode < -0.5) a *= (0.35 + 0.65 * openT + 0.20 * grandT);
-  if (mode > 1.5 && mode < 2.5) a *= (0.55 + 0.45 * sin(uT * 3.2 + s * 50.0)) * localOpen;
-  if (partType > 3.5 && partType < 4.5) a *= (0.30 + 0.70 * openT);
-  if (partType > 5.05 && partType < 5.15) a *= smoothstep(0.20, 0.34, uBloom);
-  if (partType > 5.15 && partType < 5.25) a *= smoothstep(0.26, 0.40, uBloom);
-  if (partType > 5.35 && partType < 5.5) a *= smoothstep(0.26, 0.44, uBloom);
-  if (partType > 5.6 && partType < 6.5) {
-    if (mode < -0.5) {
-      a = (0.14 + 0.56 * uConstAlign) * (0.35 + 0.65 * openT);
-    } else {
-      a *= (0.55 + 0.45 * openT) * (0.85 + 0.15 * uConstAlign);
-    }
-  }
-  if (partType > 6.5 && partType < 7.5) {
-    a = u;
-  }
-  if (partType > 7.5) {
-    float bVis = 0.42 + 0.58 * smoothstep(0.10, 0.62, openT);
-    if (group > 0.5) bVis *= smoothstep(0.58, 0.92, uBloom);
-    a = uAlpha * bVis * (0.86 + 0.14 * sin(uT * 3.5 + s * 31.0));
-  }
-
   float engraveFade = smoothstep(14.0 * uEngraveScale, 32.0 * uEngraveScale, ptSz);
   vec3 glowTint = mix(col, vec3(1.0, 0.82, 0.74), 0.28);
   float effGlow = baseGlow * (1.0 - 0.55 * engraveFade);
@@ -455,7 +477,67 @@ void main(){
   vFx = vec4(isPoint, effGlow, uSoft, engraveFade);
 }`;
 
-  const FS = `#version 300 es
+  // 1. Ultra-lean fragment shader for Pts at normal zoom (zero texture samplers, low register count)
+  const FS_PT_FAST = `#version 300 es
+precision mediump float;
+in vec4 vC0;
+in vec4 vGlowCol;
+in vec4 vFx;
+out vec4 fragColor;
+void main(){
+  vec2 c = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(c, c);
+  if (r2 > 1.0) discard;
+  float shade = 1.08 - 0.32 * r2;
+  float halo = (1.0 - r2) / (1.0 + r2 * (1.55 + 1.35 * r2));
+  fragColor = vec4(vC0.rgb * shade + vGlowCol.rgb * halo, vC0.a);
+}`;
+
+  // 2. Full detail fragment shader for Pts when zoomed in (Shreya micro-engraving + F14 Sim)
+  const FS_PT_DETAIL = `#version 300 es
+precision mediump float;
+uniform sampler2D uNameTex;
+uniform float uMaliSim;
+in vec4 vC0;
+in vec4 vGlowCol;
+in vec4 vFx;
+out vec4 fragColor;
+void main(){
+  vec2 c = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(c, c);
+  if (r2 > 1.0) discard;
+  float shade = 1.08 - 0.32 * r2;
+  float halo = (1.0 - r2) / (1.0 + r2 * (1.55 + 1.35 * r2));
+  vec3 col = vC0.rgb * shade + vGlowCol.rgb * halo;
+
+  float engraveFade = vFx.w;
+  if (engraveFade > 0.002) {
+    float ink = texture(uNameTex, gl_PointCoord).a;
+    float shadow = texture(uNameTex, clamp(gl_PointCoord - vec2(0.011, 0.014), 0.0, 1.0)).a;
+    float lum = dot(col, vec3(0.299, 0.587, 0.114));
+    vec3 goldPearlInk = vec3(1.0, 0.91, 0.72);
+    vec3 crimsonInlay = vec3(0.45, 0.04, 0.16);
+    vec3 engraveTone = mix(goldPearlInk, crimsonInlay, smoothstep(0.56, 0.86, lum));
+    col *= 1.0 - 0.36 * shadow * engraveFade;
+    col = mix(col, engraveTone, ink * engraveFade * 0.94);
+  }
+
+  if (uMaliSim > 0.5) {
+    vec3 acc = col;
+    vec2 suv = gl_PointCoord;
+    for (int k = 0; k < 24; k++) {
+      suv = fract(suv * 1.37 + acc.rg * 0.13 + float(k) * 0.041);
+      float sTap = texture(uNameTex, suv).a;
+      acc = abs(sin(acc * 3.14159 + vec3(sTap, r2, float(k) * 0.07))) * 0.5 + acc * 0.5;
+    }
+    col = mix(col, acc, 0.00001);
+  }
+
+  fragColor = vec4(col, vC0.a);
+}`;
+
+  // 3. Dedicated fragment shader for lines, halo, hairs, glow, and fireflies
+  const FS_FX = `#version 300 es
 precision mediump float;
 uniform sampler2D uNameTex;
 uniform float uMaliSim;
@@ -486,33 +568,7 @@ void main(){
     } else {
       float shade = 1.08 - 0.32 * r2;
       float halo = (1.0 - r2) / (1.0 + r2 * (1.55 + 1.35 * r2));
-      vec3 col = vC0.rgb * shade + vGlowCol.rgb * halo;
-
-      // Micro-engraved "Shreya" emerges cleanly when zoomed into any dot
-      float engraveFade = vFx.w;
-      if (engraveFade > 0.002) {
-        float ink = texture(uNameTex, gl_PointCoord).a;
-        float shadow = texture(uNameTex, clamp(gl_PointCoord - vec2(0.011, 0.014), 0.0, 1.0)).a;
-        float lum = dot(col, vec3(0.299, 0.587, 0.114));
-        vec3 goldPearlInk = vec3(1.0, 0.91, 0.72);
-        vec3 crimsonInlay = vec3(0.45, 0.04, 0.16);
-        vec3 engraveTone = mix(goldPearlInk, crimsonInlay, smoothstep(0.56, 0.86, lum));
-        col *= 1.0 - 0.36 * shadow * engraveFade;
-        col = mix(col, engraveTone, ink * engraveFade * 0.94);
-      }
-
-      if (uMaliSim > 0.5) {
-        vec3 acc = col;
-        vec2 suv = gl_PointCoord;
-        for (int k = 0; k < 24; k++) {
-          suv = fract(suv * 1.37 + acc.rg * 0.13 + float(k) * 0.041);
-          float sTap = texture(uNameTex, suv).a;
-          acc = abs(sin(acc * 3.14159 + vec3(sTap, r2, float(k) * 0.07))) * 0.5 + acc * 0.5;
-        }
-        col = mix(col, acc, 0.00001);
-      }
-
-      fragColor = vec4(col, vC0.a);
+      fragColor = vec4(vC0.rgb * shade + vGlowCol.rgb * halo, vC0.a);
     }
   } else {
     fragColor = vec4(vC0.rgb + vGlowCol.rgb * 0.38, vC0.a);
@@ -526,50 +582,50 @@ void main(){
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
     return s;
   }
-  const prog = gl.createProgram();
-  gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
-  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
-  gl.linkProgram(prog);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-  gl.useProgram(prog);
 
-  const loc = {
-    aPos: gl.getAttribLocation(prog, 'aPos'),
-    aColMode: gl.getAttribLocation(prog, 'aColMode'),
-    aVecSeed: gl.getAttribLocation(prog, 'aVecSeed'),
-    aCenterGrp: gl.getAttribLocation(prog, 'aCenterGrp'),
-    aAxisPt: gl.getAttribLocation(prog, 'aAxisPt'),
-    aMetaUL: gl.getAttribLocation(prog, 'aMetaUL'),
-  };
   const unifNames = [
     'uR', 'uT', 'uBaseF', 'uZoom', 'uAsp', 'uPs', 'uPointMul', 'uSoft', 'uAlpha',
     'uBias', 'uHair', 'uPan', 'uTouchNDC', 'uTouchAmt', 'uTouchVel', 'uBloom',
     'uTilt', 'uConstAlign', 'uNameTex', 'uEngraveScale', 'uMaliSim',
   ];
-  const U = {};
-  for (const n of unifNames) U[n] = gl.getUniformLocation(prog, n);
+
+  function buildProg(vsSrc, fsSrc) {
+    const p = gl.createProgram();
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    for (const n of unifNames) u[n] = gl.getUniformLocation(p, n);
+    gl.useProgram(p);
+    if (u.uNameTex !== null) gl.uniform1i(u.uNameTex, 0);
+    return { p, u };
+  }
 
   const nameTex = createEngravingTexture();
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, nameTex);
-  gl.uniform1i(U.uNameTex, 0);
+
+  const PROG_PT_FAST = buildProg(VS_SHARED, FS_PT_FAST);
+  const PROG_PT_DETAIL = buildProg(VS_SHARED, FS_PT_DETAIL);
+  const PROG_FX = buildProg(VS_SHARED, FS_FX);
 
   function setupVao(buf) {
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.enableVertexAttribArray(loc.aPos);
-    gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, STRIDE_BYTES, 0);
-    gl.enableVertexAttribArray(loc.aColMode);
-    gl.vertexAttribPointer(loc.aColMode, 4, gl.UNSIGNED_BYTE, true, STRIDE_BYTES, 12);
-    gl.enableVertexAttribArray(loc.aVecSeed);
-    gl.vertexAttribPointer(loc.aVecSeed, 4, gl.HALF_FLOAT, false, STRIDE_BYTES, 16);
-    gl.enableVertexAttribArray(loc.aCenterGrp);
-    gl.vertexAttribPointer(loc.aCenterGrp, 4, gl.HALF_FLOAT, false, STRIDE_BYTES, 24);
-    gl.enableVertexAttribArray(loc.aAxisPt);
-    gl.vertexAttribPointer(loc.aAxisPt, 4, gl.HALF_FLOAT, false, STRIDE_BYTES, 32);
-    gl.enableVertexAttribArray(loc.aMetaUL);
-    gl.vertexAttribPointer(loc.aMetaUL, 2, gl.HALF_FLOAT, false, STRIDE_BYTES, 40);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, STRIDE_BYTES, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, STRIDE_BYTES, 12);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 4, gl.HALF_FLOAT, false, STRIDE_BYTES, 16);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 4, gl.HALF_FLOAT, false, STRIDE_BYTES, 24);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 4, gl.HALF_FLOAT, false, STRIDE_BYTES, 32);
+    gl.enableVertexAttribArray(5);
+    gl.vertexAttribPointer(5, 2, gl.HALF_FLOAT, false, STRIDE_BYTES, 40);
     gl.bindVertexArray(null);
     return vao;
   }
@@ -800,6 +856,25 @@ void main(){
     return d;
   }
 
+  function applyCommonUniforms(U, asp, baseF, constAlign, engraveScale, maliSim, psVal, hairVal) {
+    gl.uniformMatrix3fv(U.uR, false, latestR);
+    gl.uniform1f(U.uT, t);
+    gl.uniform1f(U.uAsp, asp);
+    gl.uniform1f(U.uBaseF, baseF);
+    gl.uniform1f(U.uZoom, zoom);
+    gl.uniform1f(U.uBloom, bloomVal);
+    gl.uniform1f(U.uConstAlign, constAlign);
+    if (U.uEngraveScale !== null) gl.uniform1f(U.uEngraveScale, engraveScale);
+    if (U.uMaliSim !== null) gl.uniform1f(U.uMaliSim, maliSim);
+    gl.uniform2f(U.uTilt, tilt.x, tilt.y);
+    gl.uniform2f(U.uPan, mouse.panX, mouse.panY);
+    gl.uniform2f(U.uTouchNDC, touchNDC[0], touchNDC[1]);
+    gl.uniform1f(U.uTouchAmt, touchAmt);
+    gl.uniform2f(U.uTouchVel, touchVel[0], touchVel[1]);
+    gl.uniform1f(U.uPs, psVal);
+    gl.uniform1f(U.uHair, hairVal);
+  }
+
   function frameLoop(now) {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
@@ -857,6 +932,7 @@ void main(){
     latestR[8] = cx * cy;
 
     const asp = cv.width / cv.height;
+    const baseF = Math.min(4.8, Math.max(3.45, 5.2 * asp));
     const dAy = angleDiff(ay, SECRET_AY);
     const dAx = angleDiff(ax, SECRET_AX);
     const angDist = Math.hypot(dAy, dAx * 1.3);
@@ -865,62 +941,62 @@ void main(){
     const gfx = getGfx();
     const densFrac = clamp((gfx.density || 100) / 100, 0.25, 1.0);
     const densBoost = densFrac < 0.99 ? Math.min(1.55, 1.0 / Math.pow(densFrac, 0.45)) : 1.0;
+    const engraveScale = clamp(DPR / 2.0, 0.72, 1.0);
+    const maliSim = gfx.f14Sim ? 1.0 : 0.0;
+    const psVal = Math.max(2.6, Math.min(cv.height, cv.width * 1.2) / 900 * (gfx.ps || 3.85));
+    const hairVal = 1.0 + 0.45 * Math.sin(t * 0.55);
 
     gl.depthMask(true);
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
-    gl.uniformMatrix3fv(U.uR, false, latestR);
-    gl.uniform1f(U.uT, t);
-    gl.uniform1f(U.uAsp, asp);
-    gl.uniform1f(U.uBaseF, Math.min(4.8, Math.max(3.45, 5.2 * asp)));
-    gl.uniform1f(U.uZoom, zoom);
-    gl.uniform1f(U.uBloom, bloomVal);
-    gl.uniform1f(U.uConstAlign, constAlign);
-    gl.uniform1f(U.uEngraveScale, clamp(DPR / 2.0, 0.72, 1.0));
-    gl.uniform1f(U.uMaliSim, gfx.f14Sim ? 1.0 : 0.0);
-    gl.uniform2f(U.uTilt, tilt.x, tilt.y);
-    gl.uniform2f(U.uPan, mouse.panX, mouse.panY);
-    gl.uniform2f(U.uTouchNDC, touchNDC[0], touchNDC[1]);
-    gl.uniform1f(U.uTouchAmt, touchAmt);
-    gl.uniform2f(U.uTouchVel, touchVel[0], touchVel[1]);
-    gl.uniform1f(U.uPs, Math.max(2.6, Math.min(cv.height, cv.width * 1.2) / 900 * (gfx.ps || 3.85)));
-    gl.uniform1f(U.uHair, 1.0 + 0.45 * Math.sin(t * 0.55));
 
+    // Pass 1: Pts using low-register fast shader at normal zoom, or full detail shader when zoomed in
+    const ptProg = (zoom > 2.6 || gfx.f14Sim) ? PROG_PT_DETAIL : PROG_PT_FAST;
+    gl.useProgram(ptProg.p);
+    applyCommonUniforms(ptProg.u, asp, baseF, constAlign, engraveScale, maliSim, psVal, hairVal);
     gl.disable(gl.BLEND);
     gl.depthMask(true);
-    gl.uniform1f(U.uPointMul, 1.0 * densBoost);
-    gl.uniform1f(U.uSoft, 0.0);
-    gl.uniform1f(U.uAlpha, 1);
-    gl.uniform1f(U.uBias, 0);
+    gl.uniform1f(ptProg.u.uPointMul, 1.0 * densBoost);
+    gl.uniform1f(ptProg.u.uSoft, 0.0);
+    gl.uniform1f(ptProg.u.uAlpha, 1.0);
+    gl.uniform1f(ptProg.u.uBias, 0.0);
     if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Pts', 1.0 * densBoost);
     gl.bindVertexArray(B.pts.vao);
     gl.drawArrays(gl.POINTS, 0, Math.floor(B.pts.n * densFrac));
 
+    // Passes 2-7: Lines, Halo, Hairs, Glow, Fireflies
+    const fxU = PROG_FX.u;
+    gl.useProgram(PROG_FX.p);
+    applyCommonUniforms(fxU, asp, baseF, constAlign, engraveScale, maliSim, psVal, hairVal);
+
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
-    gl.uniform1f(U.uAlpha, 0.24);
+    gl.uniform1f(fxU.uPointMul, 1.0);
+    gl.uniform1f(fxU.uSoft, 0.0);
+    gl.uniform1f(fxU.uBias, 0.0);
+    gl.uniform1f(fxU.uAlpha, 0.24);
     if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Conn', 1.0);
     gl.bindVertexArray(B.conn.vao);
     gl.drawArrays(gl.LINES, 0, B.conn.n);
 
-    gl.uniform1f(U.uAlpha, 1.0);
+    gl.uniform1f(fxU.uAlpha, 1.0);
     if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Const', 1.0);
     gl.bindVertexArray(B.constLines.vao);
     gl.drawArrays(gl.LINES, 0, B.constLines.n);
 
     if (gfx.halo !== false) {
-      gl.uniform1f(U.uAlpha, 0.68);
+      gl.uniform1f(fxU.uAlpha, 0.68);
       if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Halo', 0.85);
       gl.bindVertexArray(B.halo.vao);
       gl.drawArrays(gl.POINTS, 0, B.halo.n);
     }
 
     if (gfx.hairs !== false) {
-      gl.uniform1f(U.uAlpha, 0.74);
-      gl.uniform1f(U.uBias, 0.004);
+      gl.uniform1f(fxU.uAlpha, 0.74);
+      gl.uniform1f(fxU.uBias, 0.004);
       if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Hairs', 1.0);
       gl.bindVertexArray(B.hair.vao);
       gl.drawArrays(gl.LINES, 0, B.hair.n);
@@ -928,10 +1004,10 @@ void main(){
 
     if (gfx.glow !== false) {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-      gl.uniform1f(U.uPointMul, 2.3 * densBoost);
-      gl.uniform1f(U.uSoft, 1.0);
-      gl.uniform1f(U.uAlpha, 0.05 + 0.025 * bloomVal);
-      gl.uniform1f(U.uBias, 0.002);
+      gl.uniform1f(fxU.uPointMul, 2.3 * densBoost);
+      gl.uniform1f(fxU.uSoft, 1.0);
+      gl.uniform1f(fxU.uAlpha, 0.05 + 0.025 * bloomVal);
+      gl.uniform1f(fxU.uBias, 0.002);
       if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Glow', 2.3 * densBoost);
       gl.bindVertexArray(B.glow.vao);
       gl.drawArrays(gl.POINTS, 0, Math.floor(B.glow.n * densFrac));
@@ -939,10 +1015,10 @@ void main(){
 
     if (ffCount > 0) {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-      gl.uniform1f(U.uPointMul, 2.8);
-      gl.uniform1f(U.uSoft, 1.0);
-      gl.uniform1f(U.uAlpha, 1.0);
-      gl.uniform1f(U.uBias, 0.003);
+      gl.uniform1f(fxU.uPointMul, 2.8);
+      gl.uniform1f(fxU.uSoft, 1.0);
+      gl.uniform1f(fxU.uAlpha, 1.0);
+      gl.uniform1f(fxU.uBias, 0.003);
       if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Fireflies', 2.8);
       gl.bindVertexArray(ffVao);
       gl.drawArrays(gl.POINTS, 0, MAX_FF);
