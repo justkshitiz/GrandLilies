@@ -53,6 +53,9 @@ export class SceneEngine {
         const ret = wasm.sceneengine_ff_ptr(this.__wbg_ptr);
         return ret >>> 0;
     }
+    free_static_buffers() {
+        wasm.sceneengine_free_static_buffers(this.__wbg_ptr);
+    }
     /**
      * @returns {number}
      */

@@ -1,4 +1,4 @@
-import init, { SceneEngine } from './pkg/grand_lilies.js?v=1';
+import init, { SceneEngine } from './pkg/grand_lilies.js?v=2';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
@@ -14,7 +14,7 @@ async function boot() {
   window.__BUILD_MS = performance.now() - t0;
 
   const cv = document.getElementById('gl');
-  const gl = cv.getContext('webgl', { antialias: true, alpha: false, preserveDrawingBuffer: true });
+  const gl = cv.getContext('webgl', { antialias: false, alpha: false, preserveDrawingBuffer: false });
 
   function createEngravingTexture() {
     const size = 256;
@@ -73,10 +73,11 @@ async function boot() {
   const VS = `
 attribute vec3 aPos, aCol, aVec, aSF, aCenter, aAxis, aMeta;
 uniform mat3 uR;
-uniform float uT, uBaseF, uZoom, uAsp, uPs, uPointMul, uSoft, uAlpha, uBias, uHair, uTouchAmt, uBloom, uConstAlign;
+uniform float uT, uBaseF, uZoom, uAsp, uPs, uPointMul, uSoft, uAlpha, uBias, uHair, uTouchAmt, uBloom, uConstAlign, uEngraveScale;
 uniform vec2 uPan, uTouchNDC, uTouchVel, uTilt;
 varying vec4 vC;
-varying float vPoint, vGlow, vSoft, vPointSize;
+varying vec3 vGlowTint;
+varying vec4 vFx; // x: vPoint, y: vGlow, z: vSoft, w: vEngraveFade
 
 const vec3 ROOT = vec3(0.0, -2.65, 0.0);
 const vec3 TIE = vec3(0.0, -1.68, 0.0);
@@ -88,19 +89,11 @@ vec3 flow(vec3 p, float t){
     sin(p.x*2.9 + p.y*1.1 + t*0.43) + 0.6*sin(p.y*2.5 - t*0.52));
 }
 
-vec3 branchShift(vec3 center, float group, float openT, float grandT) {
-  float scale;
-  if (group < 0.5) {
-    scale = 0.74 + 0.26 * openT + 0.22 * grandT;
-  } else {
-    scale = 0.68 + 0.16 * openT + 0.26 * grandT;
-  }
-  vec3 rel = center - ROOT;
-  vec3 scaled = ROOT + vec3(rel.x * scale, rel.y * (0.78 + 0.22 * scale), rel.z * scale);
-  return scaled - center;
+vec3 branchShiftFallback(vec3 center, float sOff) {
+  return vec3(center.x, (center.y + 2.65) * 0.22, center.z) * sOff;
 }
 
-vec3 morphFlower(vec3 pos, vec3 center, vec3 ax, float u, float L, float partType, float localOpen, float localGrand, float budScale) {
+vec3 morphFlowerFallback(vec3 pos, vec3 center, vec3 ax, float u, float L, float partType, float localOpen, float localGrand, float budScale) {
   vec3 rel = pos - center;
   float h = dot(rel, ax);
   vec3 radVec = rel - ax * h;
@@ -210,11 +203,11 @@ vec3 evalButterflyCenter(float t, vec3 home, vec3 orb, float bSeed, float openT,
 void main(){
   float s = aSF.x, mode = aSF.y, group = aSF.z;
   float tip = (mode > 0.5 && mode < 1.5) ? 1.0 : 0.0;
-  vPoint = (mode > -0.2 && mode < 0.2 || mode > 1.5 || mode < -1.5) ? 1.0 : 0.0;
-  vSoft = uSoft;
+  float isPoint = (mode > -0.2 && mode < 0.2 || mode > 1.5 || mode < -1.5) ? 1.0 : 0.0;
 
   float openT = clamp(uBloom / 0.62, 0.0, 1.0);
   float grandT = smoothstep(0.62, 1.0, uBloom);
+  float sOff = (group < 0.5) ? (-0.26 + 0.26 * openT + 0.22 * grandT) : (-0.32 + 0.16 * openT + 0.26 * grandT);
 
   float u = aMeta.x, L = aMeta.y, partType = aMeta.z;
   float localOpen = (group > 0.5) ? smoothstep(0.62, 0.98, uBloom) : openT;
@@ -224,24 +217,35 @@ void main(){
   float dewFade = 1.0;
 
   if (partType < -0.5) {
-    float haloScale = 0.84 + 0.16 * openT + 0.20 * grandT;
-    p *= haloScale;
+    p *= (0.84 + 0.16 * openT + 0.20 * grandT);
   } else if (partType < 0.25) {
-    vec3 dC = branchShift(aCenter, group, openT, grandT);
-    p += dC * pow(clamp(u, 0.0, 1.0), 1.32);
+    // Pre-calculated branchShift * pow(u, 1.32) stored in aAxis
+    p += aAxis * sOff;
   } else if (partType < 0.75) {
-    vec3 dC = branchShift(aCenter, group, openT, grandT);
-    float leafGrow = 0.76 + 0.24 * openT + 0.18 * grandT;
-    p = aCenter + (p - aCenter) * leafGrow + dC;
+    // Pre-calculated (aPos - center) in aCenter, branchShift_base in aAxis
+    float leafDelta = -0.24 + 0.24 * openT + 0.18 * grandT;
+    p += aCenter * leafDelta + aAxis * sOff;
   } else if (partType < 2.5) {
-    vec3 dC = branchShift(aCenter, group, openT, grandT);
-    p = morphFlower(p, aCenter, aAxis, u, L, partType, localOpen, localGrand, 0.145) + dC;
-    if (partType > 1.1 && partType < 1.35) {
-      float canSlide = aVec.z;
-      if (canSlide > 0.5 && localGrand > 0.05) {
-        float cycle = fract(uT * 0.18 + s * 7.3) * localGrand;
-        p += vec3(aVec.x * 0.14, aVec.y * 0.14 - 0.08 * cycle, 0.0) * cycle;
-        dewFade = 1.0 - smoothstep(0.68, 0.98, cycle);
+    bool isPrecalcFlower = (mode < 0.5 || mode > 1.5) && abs(partType - 1.2) > 0.05 && abs(partType - 0.9) > 0.05;
+    if (isPrecalcFlower) {
+      float openFrac = (partType < 1.5)
+        ? smoothstep(clamp(u, 0.0, 1.0) * 0.28, 0.65 + clamp(u, 0.0, 1.0) * 0.35, localOpen)
+        : smoothstep(0.14, 0.96, localOpen);
+      p = mix(aCenter, p, openFrac) + aVec * sOff;
+      if (localGrand > 0.001) {
+        p += aAxis * localGrand;
+      }
+    } else {
+      float rawPt = abs(partType - 0.9) < 0.05 ? 1.0 : partType;
+      vec3 dC = branchShiftFallback(aCenter, sOff);
+      p = morphFlowerFallback(p, aCenter, aAxis, u, L, rawPt, localOpen, localGrand, 0.145) + dC;
+      if (partType > 1.1 && partType < 1.35) {
+        float canSlide = aVec.z;
+        if (canSlide > 0.5 && localGrand > 0.05) {
+          float cycle = fract(uT * 0.18 + s * 7.3) * localGrand;
+          p += vec3(aVec.x * 0.14, aVec.y * 0.14 - 0.08 * cycle, 0.0) * cycle;
+          dewFade = 1.0 - smoothstep(0.68, 0.98, cycle);
+        }
       }
     }
   } else if (partType < 4.5) {
@@ -333,10 +337,12 @@ void main(){
     p += 0.011 * flow(p * 1.2, uT * 0.75);
   }
 
-  float hairVis = (partType > 0.75 && partType < 2.5) ? (0.24 + 0.76 * localOpen + 0.18 * localGrand) : (0.55 + 0.45 * openT);
-  vec3 hv = aVec * uHair * hairVis * (0.7 + 0.5*sin(uT*1.4 + s*40.0));
-  hv += length(aVec) * hairVis * 0.38 * vec3(sin(uT*2.1 + s*61.0), cos(uT*1.7 + s*47.0), sin(uT*1.3 + s*29.0));
-  p += tip * hv;
+  if (tip > 0.5) {
+    float hairVis = (partType > 0.75 && partType < 2.5) ? (0.24 + 0.76 * localOpen + 0.18 * localGrand) : (0.55 + 0.45 * openT);
+    vec3 hv = aVec * uHair * hairVis * (0.7 + 0.5*sin(uT*1.4 + s*40.0));
+    hv += length(aVec) * hairVis * 0.38 * vec3(sin(uT*2.1 + s*61.0), cos(uT*1.7 + s*47.0), sin(uT*1.3 + s*29.0));
+    p += hv;
+  }
 
   vec3 q = uR * p;
   if (mode > -1.5 && mode < -0.5) q.z -= 0.30;
@@ -368,7 +374,6 @@ void main(){
     baseGlow = aVec.z + 0.13 * sin(uT * 4.4 + s * 37.0);
   }
   baseGlow *= (0.90 + 0.10 * sin(uT * 1.5 + s * 14.0));
-  vGlow = baseGlow;
 
   if (uTouchAmt > 0.001 && partType < 5.6) {
     vec2 diff = (ndc - uTouchNDC) * vec2(uAsp, 1.0);
@@ -379,11 +384,11 @@ void main(){
     q.xy += (uTouchVel * 0.24 + flutter) * brush * damp * (1.0 + 1.35 * tip);
     q.z -= brush * 0.045 * damp;
     w = 9.2 - q.z;
-    vGlow += brush * 0.28;
+    baseGlow += brush * 0.28;
   } else if (uTouchAmt > 0.001 && partType > 7.5) {
     vec2 diff = (ndc - uTouchNDC) * vec2(uAsp, 1.0);
     float brush = uTouchAmt * exp(-dot(diff, diff) * 14.0);
-    vGlow += brush * 0.36;
+    baseGlow += brush * 0.36;
   }
 
   gl_Position = vec4((q.x + uPan.x) * f / uAsp, (q.y + 0.22 + uPan.y) * f, (-q.z * 0.13 - uBias) * w, w);
@@ -393,7 +398,6 @@ void main(){
   if (partType > 6.5) sz = aMeta.y;
   float ptSz = clamp(uPs * uPointMul * uZoom * sz * 8.0 / w, 1.0, 165.0);
   gl_PointSize = ptSz;
-  vPointSize = ptSz;
 
   vec3 col = aCol;
   if (partType > 0.75 && partType < 1.1) {
@@ -426,24 +430,29 @@ void main(){
     if (group > 0.5) bVis *= smoothstep(0.58, 0.92, uBloom);
     a = uAlpha * bVis * (0.86 + 0.14 * sin(uT * 3.5 + s * 31.0));
   }
+
+  float engraveFade = smoothstep(14.0 * uEngraveScale, 32.0 * uEngraveScale, ptSz);
   vC = vec4(col, a);
+  vGlowTint = mix(col, vec3(1.0, 0.82, 0.74), 0.28);
+  vFx = vec4(isPoint, baseGlow * (1.0 - 0.55 * engraveFade), uSoft, engraveFade);
 }`;
 
   const FS = `
 precision mediump float;
 uniform sampler2D uNameTex;
-uniform float uEngraveScale, uMaliSim;
+uniform float uMaliSim;
 varying vec4 vC;
-varying float vPoint, vGlow, vSoft, vPointSize;
+varying vec3 vGlowTint;
+varying vec4 vFx;
 void main(){
   if (vC.a < 0.004) discard;
-  vec3 glowTint = mix(vC.rgb, vec3(1.0, 0.82, 0.74), 0.28);
-  if (vPoint > 0.5) {
+  if (vFx.x > 0.5) {
     vec2 c = gl_PointCoord * 2.0 - 1.0;
     float r2 = dot(c, c);
     if (r2 > 1.0) discard;
-    if (vSoft > 0.5) {
-      float falloff = exp(-r2 * 4.0) * (1.0 - r2);
+    if (vFx.z > 0.5) {
+      float oneMinus = 1.0 - r2;
+      float falloff = (oneMinus * oneMinus) / (1.0 + r2 * (2.2 + 3.6 * r2));
       if (uMaliSim > 0.5) {
         vec2 wuv = gl_PointCoord;
         float wAcc = falloff;
@@ -453,14 +462,14 @@ void main(){
         }
         falloff = mix(falloff, wAcc, 0.00001);
       }
-      gl_FragColor = vec4(glowTint * (0.98 + vGlow), vC.a * falloff);
+      gl_FragColor = vec4(vGlowTint * (0.98 + vFx.y), vC.a * falloff);
     } else {
       float shade = 1.08 - 0.32 * r2;
-      float engraveFade = smoothstep(14.0 * uEngraveScale, 32.0 * uEngraveScale, vPointSize);
-      float halo = exp(-r2 * 2.5) * vGlow * (1.0 - 0.55 * engraveFade);
-      vec3 col = vC.rgb * shade + glowTint * halo;
+      float halo = ((1.0 - r2) / (1.0 + r2 * (1.55 + 1.35 * r2))) * vFx.y;
+      vec3 col = vC.rgb * shade + vGlowTint * halo;
 
       // Micro-engraved "Shreya" emerges cleanly when zoomed into any dot
+      float engraveFade = vFx.w;
       if (engraveFade > 0.002) {
         float ink = texture2D(uNameTex, gl_PointCoord).a;
         float shadow = texture2D(uNameTex, clamp(gl_PointCoord - vec2(0.011, 0.014), 0.0, 1.0)).a;
@@ -486,7 +495,7 @@ void main(){
       gl_FragColor = vec4(col, vC.a);
     }
   } else {
-    gl_FragColor = vec4(vC.rgb + vGlow * 0.38 * glowTint, vC.a);
+    gl_FragColor = vec4(vC.rgb + vFx.y * 0.38 * vGlowTint, vC.a);
   }
 }`;
 
@@ -536,9 +545,14 @@ void main(){
     constLines: uploadWasmBuf(engine.const_lines_ptr(), engine.const_lines_len()),
   };
 
+  const ffPtr = engine.ff_ptr();
+  const ffLen = engine.ff_len();
   const ffBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, ffBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(wasm.memory.buffer, engine.ff_ptr(), engine.ff_len()), gl.DYNAMIC_DRAW);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(wasm.memory.buffer, ffPtr, ffLen), gl.DYNAMIC_DRAW);
+
+  // Free ~74 MB of static geometry vectors from Wasm linear memory now that VBOs live on GPU
+  engine.free_static_buffers();
 
   function bind(bObj) {
     gl.bindBuffer(gl.ARRAY_BUFFER, bObj);
@@ -740,6 +754,7 @@ void main(){
   }, { passive: true });
 
   let paused = false, t = 0, last = performance.now(), ffCount = 0;
+  let cachedMemBuf = null, cachedFfView = null;
   addEventListener('keydown', e => { if (e.key === ' ') { paused = !paused; e.preventDefault(); } });
 
   function angleDiff(a, b) {
@@ -755,13 +770,17 @@ void main(){
     if (!paused) {
       t += dt;
       if (!dragging && pointers.size === 0 && zoom < 2.2) autoSpin += dt * 0.20;
-      tTouchVel[0] *= Math.pow(0.03, dt);
-      tTouchVel[1] *= Math.pow(0.03, dt);
+      const damp = Math.pow(0.03, dt);
+      tTouchVel[0] *= damp;
+      tTouchVel[1] *= damp;
       ffCount = engine.update_fireflies(dt, t);
       if (ffCount > 0) {
-        const ffView = new Float32Array(wasm.memory.buffer, engine.ff_ptr(), engine.ff_len());
+        if (cachedMemBuf !== wasm.memory.buffer) {
+          cachedMemBuf = wasm.memory.buffer;
+          cachedFfView = new Float32Array(cachedMemBuf, ffPtr, ffLen);
+        }
         gl.bindBuffer(gl.ARRAY_BUFFER, ffBuf);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, ffView);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, cachedFfView);
       }
     }
 
@@ -791,10 +810,17 @@ void main(){
     const ay = autoSpin + mouse.x * 0.18 + mouse.dragX + tilt.x * 0.28;
     const ax = Math.sin(t * 0.18 + 1) * 0.04 + mouse.y * 0.12 + mouse.dragY + tilt.y * 0.22;
     const cy = Math.cos(ay), sy = Math.sin(ay), cx = Math.cos(ax), sx = Math.sin(ax);
-    const R = [cy, sx * sy, -cx * sy, 0, cx, sx, sy, -sx * cy, cx * cy];
-    latestR.set(R);
-    const asp = cv.width / cv.height;
+    latestR[0] = cy;
+    latestR[1] = sx * sy;
+    latestR[2] = -cx * sy;
+    latestR[3] = 0;
+    latestR[4] = cx;
+    latestR[5] = sx;
+    latestR[6] = sy;
+    latestR[7] = -sx * cy;
+    latestR[8] = cx * cy;
 
+    const asp = cv.width / cv.height;
     const dAy = angleDiff(ay, SECRET_AY);
     const dAx = angleDiff(ax, SECRET_AX);
     const angDist = Math.hypot(dAy, dAx * 1.3);
@@ -809,7 +835,7 @@ void main(){
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
-    gl.uniformMatrix3fv(U.uR, false, R);
+    gl.uniformMatrix3fv(U.uR, false, latestR);
     gl.uniform1f(U.uT, t);
     gl.uniform1f(U.uAsp, asp);
     gl.uniform1f(U.uBaseF, Math.min(4.8, Math.max(3.45, 5.2 * asp)));
