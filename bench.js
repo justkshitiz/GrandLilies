@@ -1,5 +1,5 @@
 (() => {
-  const BUILD_VER = 'v17';
+  const BUILD_VER = 'v18';
   window.__LILY_BUILD = BUILD_VER;
 
   const tBoot0 = performance.now();
@@ -14,18 +14,20 @@
 
   // 1. Hardware Tier Detection & Exposed Graphics Settings
   const PRESETS = {
-    lite:     { name: 'Lite',     dpr: 1.45, density: 80,  ps: 3.95, glow: true, maxZoom: 50, f14Sim: false },
-    f14:      { name: 'F14',      dpr: 1.65, density: 84,  ps: 3.90, glow: true, maxZoom: 60, f14Sim: false },
-    balanced: { name: 'Balanced', dpr: 1.65, density: 90,  ps: 3.90, glow: true, maxZoom: 50, f14Sim: false },
-    ultra:    { name: 'Ultra',    dpr: 2.00, density: 100, ps: 3.85, glow: true, maxZoom: 50, f14Sim: false },
-    extreme:  { name: 'Extreme',  dpr: 3.00, density: 100, ps: 4.00, glow: true, maxZoom: 80, f14Sim: false },
+    lite:     { name: 'Lite',     dpr: 1.45, density: 80,  ps: 3.95, glow: true, maxZoom: 50, simLevel: 0 },
+    note13:   { name: 'Note13',   dpr: 1.50, density: 82,  ps: 3.95, glow: true, maxZoom: 50, simLevel: 0 },
+    f14:      { name: 'F14',      dpr: 1.65, density: 84,  ps: 3.90, glow: true, maxZoom: 60, simLevel: 0 },
+    balanced: { name: 'Balanced', dpr: 1.65, density: 90,  ps: 3.90, glow: true, maxZoom: 50, simLevel: 0 },
+    ultra:    { name: 'Ultra',    dpr: 2.00, density: 100, ps: 3.85, glow: true, maxZoom: 50, simLevel: 0 },
+    extreme:  { name: 'Extreme',  dpr: 3.00, density: 100, ps: 4.00, glow: true, maxZoom: 80, simLevel: 0 },
   };
 
   function detectRecommendedTier(rendererStr) {
     const r = (rendererStr || '').toLowerCase();
     const mem = navigator.deviceMemory || 0;
     if (/mali-g68/.test(r)) return 'f14';
-    const isLowGpu = /mali-g5[127]|mali-g3|mali-t|adreno \(tm\) [345]|adreno \(tm\) 61[0-9]|powervr|swiftshader|llvmpipe/.test(r);
+    if (/mali-g57/.test(r)) return 'note13';
+    const isLowGpu = /mali-g5[12]|mali-g3|mali-t|adreno \(tm\) [345]|adreno \(tm\) 61[0-9]|powervr|swiftshader|llvmpipe/.test(r);
     const isIntelBasic = r.includes('intel') && !/iris|arc/.test(r);
     const isMidGpu = isIntelBasic || /mali-g7[12678]|adreno \(tm\) 6[2-9]|adreno \(tm\) 7[12]/.test(r);
     const isExtremeGpu = /adreno \(tm\) (750|8[2345]0)|immortalis|apple m[1-9]|apple a1[789]|nvidia|geforce|rtx|gtx|radeon rx|intel\(r\) arc/.test(r);
@@ -42,7 +44,7 @@
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
     if (saved && typeof saved.dpr === 'number') {
-      gfxState = { ...gfxState, ...saved, f14Sim: false, manual: true };
+      gfxState = { ...gfxState, ...saved, simLevel: 0, manual: true };
     }
   } catch (_) {}
 
@@ -61,10 +63,10 @@
     onChange: (fn) => { gfxListeners.add(fn); },
     setPreset: (tierKey) => {
       const p = PRESETS[tierKey] || PRESETS[recTier];
-      const keepSim = gfxState.f14Sim && tierKey === 'f14';
-      gfxState = { ...p, f14Sim: keepSim, tier: tierKey, manual: tierKey !== recTier || keepSim };
+      const keepSim = gfxState.simLevel || 0;
+      gfxState = { ...p, simLevel: keepSim, tier: tierKey, manual: tierKey !== recTier || keepSim > 0 };
       try {
-        if (gfxState.manual && !gfxState.f14Sim) localStorage.setItem(STORAGE_KEY, JSON.stringify(gfxState));
+        if (gfxState.manual && !gfxState.simLevel) localStorage.setItem(STORAGE_KEY, JSON.stringify(gfxState));
         else localStorage.removeItem(STORAGE_KEY);
       } catch (_) {}
       notifyGfx();
@@ -72,12 +74,12 @@
     patch: (partial) => {
       gfxState = { ...gfxState, ...partial, tier: 'custom', manual: true };
       try {
-        if (!gfxState.f14Sim) localStorage.setItem(STORAGE_KEY, JSON.stringify(gfxState));
+        if (!gfxState.simLevel) localStorage.setItem(STORAGE_KEY, JSON.stringify(gfxState));
       } catch (_) {}
       notifyGfx();
     },
     resetRec: () => {
-      gfxState = { ...PRESETS[recTier], tier: recTier, manual: false, f14Sim: false };
+      gfxState = { ...PRESETS[recTier], tier: recTier, manual: false, simLevel: 0 };
       try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
       notifyGfx();
     },
@@ -296,7 +298,7 @@
     const bootStr = firstFrameMs !== null ? `${firstFrameMs.toFixed(0)} ms` : 'N/A';
     const ramStr = navigator.deviceMemory ? ` (${navigator.deviceMemory}GB RAM)` : '';
     const recName = PRESETS[recTier].name;
-    const simStr = gfxState.f14Sim ? ' | F14Sim:ON' : '';
+    const simStr = gfxState.simLevel === 2 ? ' | Note13Sim:ON' : gfxState.simLevel === 1 ? ' | F14Sim:ON' : '';
 
     let totHwGpuMs = 0;
     let hasHwTimer = false;
@@ -440,7 +442,7 @@
   const presetRow = document.createElement('div');
   presetRow.style.cssText = 'display:flex;gap:3px;margin-bottom:7px;';
   const presetBtns = {};
-  for (const key of ['lite', 'f14', 'balanced', 'ultra', 'extreme']) {
+  for (const key of ['lite', 'note13', 'f14', 'balanced', 'ultra', 'extreme']) {
     const b = mkBtn(PRESETS[key].name, 'rgba(255,255,255,0.10)');
     b.addEventListener('click', (e) => { e.stopPropagation(); window.__LILY_GFX.setPreset(key); });
     presetBtns[key] = b;
@@ -473,8 +475,8 @@
     return { btns, recSpan };
   }
 
-  const dprRow = mkPillRow('Resolution (DPR)', [1.0, 1.45, 1.65, 2.0, 3.0], 'dpr', (v) => v + 'x');
-  const densRow = mkPillRow('Petal Density', [50, 67, 84, 90, 100], 'density', (v) => v + '%');
+  const dprRow = mkPillRow('Resolution (DPR)', [1.0, 1.45, 1.50, 1.65, 2.0, 3.0], 'dpr', (v) => v + 'x');
+  const densRow = mkPillRow('Petal Density', [50, 67, 82, 90, 100], 'density', (v) => v + '%');
 
   const psWrap = document.createElement('div');
   psWrap.style.cssText = 'margin-bottom:6px;';
@@ -501,22 +503,31 @@
   const simRow = document.createElement('div');
   simRow.style.cssText = 'display:flex;gap:4px;';
   const f14SimBtn = mkBtn('F14 Sim: OFF', 'rgba(245,158,11,0.22)');
-  const recResetBtn = mkBtn('↺ Recommended', 'rgba(34,160,90,0.35)');
+  const n13SimBtn = mkBtn('Note13 Sim: OFF', 'rgba(236,72,153,0.22)');
+  const recResetBtn = mkBtn('↺ Rec', 'rgba(34,160,90,0.35)');
+  recResetBtn.style.flex = '0 0 54px';
   f14SimBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    gfxState = { ...gfxState, f14Sim: !gfxState.f14Sim };
+    gfxState = { ...gfxState, simLevel: gfxState.simLevel === 1 ? 0 : 1 };
+    notifyGfx();
+    resetStats();
+  });
+  n13SimBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    gfxState = { ...gfxState, simLevel: gfxState.simLevel === 2 ? 0 : 2 };
     notifyGfx();
     resetStats();
   });
   recResetBtn.addEventListener('click', (e) => { e.stopPropagation(); window.__LILY_GFX.resetRec(); resetStats(); });
   simRow.appendChild(f14SimBtn);
+  simRow.appendChild(n13SimBtn);
   simRow.appendChild(recResetBtn);
   tuneBox.appendChild(simRow);
 
   updateTuneBadges = () => {
     const rec = PRESETS[recTier];
     recBanner.textContent = `Rec for GPU: ${rec.name} (DPR ${rec.dpr}x, ${rec.density}% dens)`;
-    for (const key of ['lite', 'f14', 'balanced', 'ultra', 'extreme']) {
+    for (const key of ['lite', 'note13', 'f14', 'balanced', 'ultra', 'extreme']) {
       const isRec = key === recTier;
       const isAct = gfxState.tier === key;
       presetBtns[key].textContent = isRec ? `★${PRESETS[key].name}` : PRESETS[key].name;
@@ -534,8 +545,10 @@
     psLbl.innerHTML = `<span>Dot Size (uPs): <b>${gfxState.ps.toFixed(2)}</b></span><span style="color:#7dd3fc">Rec: ${rec.ps.toFixed(2)}</span>`;
     glowBtn.textContent = `Glow:${gfxState.glow ? 'ON' : 'OFF'}`;
     glowBtn.style.background = gfxState.glow ? 'rgba(59,130,246,0.55)' : 'rgba(255,255,255,0.08)';
-    f14SimBtn.textContent = `F14 Sim: ${gfxState.f14Sim ? 'ON' : 'OFF'}`;
-    f14SimBtn.style.background = gfxState.f14Sim ? 'rgba(245,158,11,0.78)' : 'rgba(245,158,11,0.22)';
+    f14SimBtn.textContent = `F14 Sim: ${gfxState.simLevel === 1 ? 'ON' : 'OFF'}`;
+    f14SimBtn.style.background = gfxState.simLevel === 1 ? 'rgba(245,158,11,0.78)' : 'rgba(245,158,11,0.22)';
+    n13SimBtn.textContent = `Note13 Sim: ${gfxState.simLevel === 2 ? 'ON' : 'OFF'}`;
+    n13SimBtn.style.background = gfxState.simLevel === 2 ? 'rgba(236,72,153,0.78)' : 'rgba(236,72,153,0.22)';
   };
   updateTuneBadges();
   gfxListeners.add(updateTuneBadges);
@@ -671,7 +684,7 @@
         const worstDt = sortedDt[Math.max(0, Math.floor(sortedDt.length * 0.02))];
         const avgCpu = rollingCpu.reduce((a, b) => a + b, 0) / rollingCpu.length;
         const wasmMb = wasmMem ? (wasmMem.buffer.byteLength / 1048576).toFixed(1) : '0.0';
-        const simTag = gfxState.f14Sim ? ' [F14-HW]' : '';
+        const simTag = gfxState.simLevel === 2 ? ' [N13-HW]' : gfxState.simLevel === 1 ? ' [F14-HW]' : '';
 
         let topPass = '';
         let topMs = -1;

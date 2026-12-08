@@ -1,4 +1,4 @@
-import init, { SceneEngine } from './pkg/grand_lilies.js?v=17';
+import init, { SceneEngine } from './pkg/grand_lilies.js?v=18';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
@@ -451,7 +451,7 @@ async function boot() {
   const loader = showLoader();
   await new Promise(r => requestAnimationFrame(r));
 
-  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=17' });
+  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=18' });
   const t0 = performance.now();
   const engine = new SceneEngine();
   window.__BUILD_MS = performance.now() - t0;
@@ -838,8 +838,10 @@ void main(){
     }
   }
   if (uMaliSim > 0.5) {
+    int vIters = (uMaliSim > 1.5) ? 34 : 18;
     vec3 vAcc = p;
-    for (int k = 0; k < 18; k++) {
+    for (int k = 0; k < 36; k++) {
+      if (k >= vIters) break;
       vAcc = sin(vAcc * 2.13 + vec3(float(k) * 0.19, uT * 0.07, s)) * 0.5 + vAcc * 0.5;
     }
     p += (vAcc - p) * 0.000001;
@@ -995,8 +997,10 @@ void main(){
 
   // Emulate 2-core Mali-G68 MP2 vertex throughput (~3.5x slower than Adreno 810) when F14 Sim is ON
   if (uMaliSim > 0.5) {
+    int vIters = (uMaliSim > 1.5) ? 34 : 18;
     vec3 vAcc = p;
-    for (int k = 0; k < 18; k++) {
+    for (int k = 0; k < 36; k++) {
+      if (k >= vIters) break;
       vAcc = sin(vAcc * 2.13 + vec3(float(k) * 0.19, uT * 0.07, s)) * 0.5 + vAcc * 0.5;
     }
     p += (vAcc - p) * 0.000001;
@@ -1089,9 +1093,11 @@ void main(){
   }
 
   if (uMaliSim > 0.5) {
+    int fIters = (uMaliSim > 1.5) ? 42 : 24;
     vec3 acc = col;
     vec2 suv = gl_PointCoord;
-    for (int k = 0; k < 24; k++) {
+    for (int k = 0; k < 44; k++) {
+      if (k >= fIters) break;
       suv = fract(suv * 1.37 + acc.rg * 0.13 + float(k) * 0.041);
       float sTap = texture(uNameTex, suv).a;
       acc = abs(sin(acc * 3.14159 + vec3(sTap, r2, float(k) * 0.07))) * 0.5 + acc * 0.5;
@@ -1517,10 +1523,10 @@ void main(){
     const densFrac = clamp((gfx.density || 100) / 100, 0.25, 1.0);
     const surfDensBoost = densFrac < 0.99 ? Math.min(1.25, Math.sqrt(1.0 / densFrac)) : 1.0;
     const engraveScale = clamp(DPR / 2.0, 0.72, 1.0);
-    const maliSim = gfx.f14Sim ? 1.0 : 0.0;
+    const maliSim = gfx.simLevel ? Number(gfx.simLevel) : 0.0;
     const psVal = Math.max(2.6, Math.min(cv.height, cv.width * 1.2) / 900 * (gfx.ps || 3.85));
     const hairVal = 1.0 + 0.45 * Math.sin(t * 0.55);
-    const useDetail = (zoom > 2.6 || gfx.f14Sim);
+    const useDetail = (zoom > 2.6 || (gfx.simLevel || 0) > 0);
 
     gl.depthMask(true);
     gl.clearColor(0, 0, 0, 1);
