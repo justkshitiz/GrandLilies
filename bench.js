@@ -1,5 +1,5 @@
 (() => {
-  const BUILD_VER = 'v14';
+  const BUILD_VER = 'v15';
   window.__LILY_BUILD = BUILD_VER;
 
   const tBoot0 = performance.now();
@@ -15,7 +15,7 @@
   // 1. Hardware Tier Detection & Exposed Graphics Settings
   const PRESETS = {
     lite:     { name: 'Lite',     dpr: 1.45, density: 80,  ps: 3.95, glow: true, maxZoom: 50, f14Sim: false },
-    f14:      { name: 'F14',      dpr: 1.85, density: 100, ps: 3.90, glow: true, maxZoom: 60, f14Sim: false },
+    f14:      { name: 'F14',      dpr: 1.65, density: 84,  ps: 3.90, glow: true, maxZoom: 60, f14Sim: false },
     balanced: { name: 'Balanced', dpr: 1.65, density: 90,  ps: 3.90, glow: true, maxZoom: 50, f14Sim: false },
     ultra:    { name: 'Ultra',    dpr: 2.00, density: 100, ps: 3.85, glow: true, maxZoom: 50, f14Sim: false },
     extreme:  { name: 'Extreme',  dpr: 3.00, density: 100, ps: 4.00, glow: true, maxZoom: 80, f14Sim: false },
@@ -133,7 +133,7 @@
   let activePass = 'Other';
   let openTimerQuery = null;
 
-  const PASS_ORDER = ['Pts', 'Conn', 'Const', 'Glow', 'Fireflies'];
+  const PASS_ORDER = ['PtsHero', 'PtsBot', 'Conn', 'Const', 'Glow', 'Fireflies'];
   const passStats = {};
   for (const name of PASS_ORDER) {
     passStats[name] = { draws: 0, verts: 0, lastVerts: 0, gpuNsSum: 0, gpuSamples: 0, lastGpuMs: 0, pointMul: 1.0 };
@@ -473,8 +473,8 @@
     return { btns, recSpan };
   }
 
-  const dprRow = mkPillRow('Resolution (DPR)', [1.0, 1.45, 1.65, 1.85, 2.0, 3.0], 'dpr', (v) => v + 'x');
-  const densRow = mkPillRow('Petal Density', [50, 67, 80, 90, 100], 'density', (v) => v + '%');
+  const dprRow = mkPillRow('Resolution (DPR)', [1.0, 1.45, 1.65, 2.0, 3.0], 'dpr', (v) => v + 'x');
+  const densRow = mkPillRow('Petal Density', [50, 67, 84, 90, 100], 'density', (v) => v + '%');
 
   const psWrap = document.createElement('div');
   psWrap.style.cssText = 'margin-bottom:6px;';
@@ -504,13 +504,8 @@
   const recResetBtn = mkBtn('↺ Recommended', 'rgba(34,160,90,0.35)');
   f14SimBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    const nextSim = !gfxState.f14Sim;
-    if (nextSim) {
-      gfxState = { ...PRESETS.f14, tier: 'f14', manual: true, f14Sim: true };
-      notifyGfx();
-    } else {
-      window.__LILY_GFX.resetRec();
-    }
+    gfxState = { ...gfxState, f14Sim: !gfxState.f14Sim };
+    notifyGfx();
     resetStats();
   });
   recResetBtn.addEventListener('click', (e) => { e.stopPropagation(); window.__LILY_GFX.resetRec(); resetStats(); });
@@ -676,7 +671,7 @@
         const worstDt = sortedDt[Math.max(0, Math.floor(sortedDt.length * 0.02))];
         const avgCpu = rollingCpu.reduce((a, b) => a + b, 0) / rollingCpu.length;
         const wasmMb = wasmMem ? (wasmMem.buffer.byteLength / 1048576).toFixed(1) : '0.0';
-        const simTag = gfxState.f14Sim ? ' [SIM]' : '';
+        const simTag = gfxState.f14Sim ? ' [F14-HW]' : '';
 
         let topPass = '';
         let topMs = -1;

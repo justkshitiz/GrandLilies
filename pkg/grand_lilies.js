@@ -79,6 +79,13 @@ export class SceneEngine {
     /**
      * @returns {number}
      */
+    pts_hero_count() {
+        const ret = wasm.sceneengine_pts_hero_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
     pts_len() {
         const ret = wasm.sceneengine_pts_len(this.__wbg_ptr);
         return ret >>> 0;
@@ -281,7 +288,7 @@ async function __wbg_init_once(module_or_path) {
     }
 
     if (module_or_path === undefined) {
-        module_or_path = new URL('grand_lilies_bg.wasm?v=14', import.meta.url);
+        module_or_path = new URL('grand_lilies_bg.wasm?v=15', import.meta.url);
     }
     const imports = __wbg_get_imports();
 

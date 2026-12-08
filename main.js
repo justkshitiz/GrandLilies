@@ -1,4 +1,4 @@
-import init, { SceneEngine } from './pkg/grand_lilies.js?v=14';
+import init, { SceneEngine } from './pkg/grand_lilies.js?v=15';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
@@ -451,7 +451,7 @@ async function boot() {
   const loader = showLoader();
   await new Promise(r => requestAnimationFrame(r));
 
-  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=14' });
+  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=15' });
   const t0 = performance.now();
   const engine = new SceneEngine();
   window.__BUILD_MS = performance.now() - t0;
@@ -832,8 +832,17 @@ void main(){
   } else if (partType < 2.5) {
     float motionAmp = 0.65 + 0.35 * openT + 0.20 * grandT;
     p += 0.044 * motionAmp * fastFlow(p, uT);
-    p += 0.012 * motionAmp * fastFlow(p*3.7 + 4.0, uT*1.9);
-    p += 0.0035 * fastSin3(vec3(uT*2.3 + s*90.0, uT*2.9 + s*70.0 + 1.5707963, uT*1.7 + s*50.0));
+    if (uZoom > 2.2) {
+      p += 0.012 * motionAmp * fastFlow(p*3.7 + 4.0, uT*1.9);
+      p += 0.0035 * fastSin3(vec3(uT*2.3 + s*90.0, uT*2.9 + s*70.0 + 1.5707963, uT*1.7 + s*50.0));
+    }
+  }
+  if (uMaliSim > 0.5) {
+    vec3 vAcc = p;
+    for (int k = 0; k < 18; k++) {
+      vAcc = sin(vAcc * 2.13 + vec3(float(k) * 0.19, uT * 0.07, s)) * 0.5 + vAcc * 0.5;
+    }
+    p += (vAcc - p) * 0.000001;
   } else if (partType < 4.5) {
     p += 0.010 * fastFlow(p * 1.5, uT * 0.85);
   } else if (partType < 5.6) {
@@ -915,6 +924,125 @@ void main(){
   vC0 = vec4(col, a);
   vGlowCol = vec4(glowTint * effGlow, 0.0);
   vFx = vec4(isPoint, effGlow, uSoft, engraveFade);
+}`;
+
+  const VS_BOTANICAL = `#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec4 aColMode;
+layout(location = 2) in vec4 aBudSz;
+layout(location = 3) in vec4 aVecSeed;
+layout(location = 4) in vec4 aCenterGrp;
+layout(location = 5) in vec4 aAxisPt;
+layout(location = 6) in vec2 aMetaUL;
+
+uniform mat3 uR;
+uniform float uT, uBaseF, uZoom, uAsp, uPs, uPointMul, uAlpha, uBias, uTouchAmt, uBloom, uEngraveScale, uMaliSim;
+uniform vec2 uPan, uTouchNDC, uTouchVel, uTilt;
+
+out vec4 vC0;
+out vec4 vGlowCol;
+out vec4 vFx;
+
+vec3 fastSin3(vec3 x) {
+  vec3 t = fract(x * 0.15915494 + 0.5) * 2.0 - 1.0;
+  vec3 y = 4.0 * t * (1.0 - abs(t));
+  return y * (0.775 + 0.225 * abs(y));
+}
+
+vec3 fastFlow(vec3 p, float t){
+  vec3 a = fastSin3(vec3(p.y*1.9 + t*0.55, p.x*2.2 + t*0.47 + 1.7, p.x*2.9 + p.y*1.1 + t*0.43));
+  vec3 b = fastSin3(vec3(p.z*3.1 + p.x*1.3 + t*0.37, p.z*2.7 - t*0.41 + p.y*0.9, p.y*2.5 - t*0.52));
+  return a + 0.6 * b;
+}
+
+void main(){
+  vec3 col = aColMode.rgb;
+  vec3 aBudCol = aBudSz.rgb;
+  float sz = aBudSz.a * 2.5;
+  vec3 aVec = aVecSeed.xyz;
+  float s = aVecSeed.w;
+  vec3 aCenter = aCenterGrp.xyz;
+  float group = aCenterGrp.w;
+  vec3 aAxis = aAxisPt.xyz;
+  float partType = aAxisPt.w;
+  float u = aMetaUL.x;
+
+  float openT = clamp(uBloom / 0.62, 0.0, 1.0);
+  float grandT = smoothstep(0.62, 1.0, uBloom);
+  float localOpen = (group > 0.5) ? smoothstep(0.62, 0.98, uBloom) : openT;
+  float localGrand = (group > 0.5) ? smoothstep(0.82, 1.0, uBloom) * 0.6 : grandT;
+  float sOff = (group < 0.5) ? (-0.26 + 0.26 * openT + 0.22 * grandT) : (-0.32 + 0.16 * openT + 0.26 * grandT);
+
+  vec3 p = aPos;
+  if (partType < 0.25) {
+    p += aAxis * sOff;
+  } else if (partType < 0.75) {
+    float leafDelta = -0.24 + 0.24 * openT + 0.18 * grandT;
+    p += aCenter * leafDelta + aAxis * sOff;
+  } else {
+    float uc = clamp(u, 0.0, 1.0);
+    float openFrac = smoothstep(uc * 0.28, 0.65 + uc * 0.35, localOpen);
+    p = mix(aCenter, p, openFrac) + aVec * sOff + aAxis * localGrand;
+    col = mix(col, aBudCol, (1.0 - localOpen) * 0.86);
+  }
+
+  float motionAmp = 0.65 + 0.35 * openT + 0.20 * grandT;
+  p += 0.044 * motionAmp * fastFlow(p, uT);
+  if (uZoom > 2.2) {
+    p += 0.012 * motionAmp * fastFlow(p * 3.7 + 4.0, uT * 1.9);
+    p += 0.0035 * fastSin3(vec3(uT * 2.3 + s * 90.0, uT * 2.9 + s * 70.0 + 1.5707963, uT * 1.7 + s * 50.0));
+  }
+
+  // Emulate 2-core Mali-G68 MP2 vertex throughput (~3.5x slower than Adreno 810) when F14 Sim is ON
+  if (uMaliSim > 0.5) {
+    vec3 vAcc = p;
+    for (int k = 0; k < 18; k++) {
+      vAcc = sin(vAcc * 2.13 + vec3(float(k) * 0.19, uT * 0.07, s)) * 0.5 + vAcc * 0.5;
+    }
+    p += (vAcc - p) * 0.000001;
+  }
+
+  vec3 q = uR * p;
+  float depthPlane = clamp((q.z + 2.4) / 4.2, -0.65, 1.15);
+  q.x += uTilt.x * (0.30 * depthPlane - 0.08);
+  q.y += uTilt.y * (0.24 * depthPlane - 0.06);
+
+  float f = uBaseF * uZoom;
+  float w = 9.2 - q.z;
+
+  float baseGlow = 0.075 + 0.035 * grandT;
+  if (partType > 0.75) {
+    baseGlow += 0.08 * smoothstep(0.65, 1.0, u) * (0.35 + 0.65 * localOpen);
+  }
+  baseGlow *= (0.90 + 0.10 * fastSin3(vec3(uT * 1.5 + s * 14.0, 0.0, 0.0)).x);
+
+  if (uTouchAmt > 0.001) {
+    vec2 ndc = vec2((q.x + uPan.x) * f / uAsp, (q.y + 0.22 + uPan.y) * f) / w;
+    vec2 diff = (ndc - uTouchNDC) * vec2(uAsp, 1.0);
+    float d2 = dot(diff, diff);
+    float brush = uTouchAmt * exp(-d2 * 13.0);
+    float damp = 1.0 / max(1.0, uZoom * 0.45);
+    vec2 flutter = vec2(sin(uT * 2.8 + p.y * 3.5), cos(uT * 2.4 + p.x * 3.5)) * 0.016;
+    q.xy += (uTouchVel * 0.24 + flutter) * brush * damp;
+    q.z -= brush * 0.045 * damp;
+    w = 9.2 - q.z;
+    baseGlow += brush * 0.28;
+  }
+
+  gl_Position = vec4((q.x + uPan.x) * f / uAsp, (q.y + 0.22 + uPan.y) * f, (-q.z * 0.13 - uBias) * w, w);
+  if (partType < 1.1 && sz > 1.05 && uZoom > 2.4) {
+    sz = mix(sz, 1.0, smoothstep(2.4, 5.5, uZoom));
+  }
+  float ptSz = clamp(uPs * uPointMul * uZoom * sz * 8.0 / w, 1.0, 165.0);
+  gl_PointSize = ptSz;
+
+  col *= (1.03 + 0.05 * grandT);
+  float engraveFade = smoothstep(14.0 * uEngraveScale, 32.0 * uEngraveScale, ptSz);
+  vec3 glowTint = mix(col, vec3(1.0, 0.82, 0.74), 0.28);
+  float effGlow = baseGlow * (1.0 - 0.55 * engraveFade);
+  vC0 = vec4(col, uAlpha);
+  vGlowCol = vec4(glowTint * effGlow, 0.0);
+  vFx = vec4(1.0, effGlow, 0.0, engraveFade);
 }`;
 
   const FS_PT_FAST = `#version 300 es
@@ -1043,6 +1171,8 @@ void main(){
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, nameTex);
 
+  const PROG_BOT_FAST = buildProg(VS_BOTANICAL, FS_PT_FAST);
+  const PROG_BOT_DETAIL = buildProg(VS_BOTANICAL, FS_PT_DETAIL);
   const PROG_PT_FAST = buildProg(VS_SHARED, FS_PT_FAST);
   const PROG_PT_DETAIL = buildProg(VS_SHARED, FS_PT_DETAIL);
   const PROG_FX = buildProg(VS_SHARED, FS_FX);
@@ -1091,6 +1221,7 @@ void main(){
   gl.bufferData(gl.ARRAY_BUFFER, new Uint32Array(wasm.memory.buffer, ffPtr, ffLen), gl.DYNAMIC_DRAW);
   const ffVao = setupVao(ffBuf);
 
+  const heroCount = engine.pts_hero_count();
   engine.free_static_buffers();
   loader.done();
 
@@ -1105,7 +1236,7 @@ void main(){
     const g = getGfx();
     const targetDpr = g.dpr || 2.0;
     const baseDpr = g.manual ? targetDpr : Math.min(window.devicePixelRatio || 1, targetDpr);
-    DPR = g.f14Sim ? baseDpr * 1.11 : baseDpr;
+    DPR = baseDpr;
     W = innerWidth;
     H = innerHeight;
     cv.width = Math.round(W * DPR);
@@ -1384,30 +1515,42 @@ void main(){
 
     const gfx = getGfx();
     const densFrac = clamp((gfx.density || 100) / 100, 0.25, 1.0);
-    const densBoost = densFrac < 0.99 ? Math.min(1.55, 1.0 / Math.pow(densFrac, 0.45)) : 1.0;
+    const surfDensBoost = densFrac < 0.99 ? Math.min(1.25, Math.sqrt(1.0 / densFrac)) : 1.0;
     const engraveScale = clamp(DPR / 2.0, 0.72, 1.0);
     const maliSim = gfx.f14Sim ? 1.0 : 0.0;
     const psVal = Math.max(2.6, Math.min(cv.height, cv.width * 1.2) / 900 * (gfx.ps || 3.85));
     const hairVal = 1.0 + 0.45 * Math.sin(t * 0.55);
+    const useDetail = (zoom > 2.6 || gfx.f14Sim);
 
     gl.depthMask(true);
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
-
-    const ptProg = (zoom > 2.6 || gfx.f14Sim) ? PROG_PT_DETAIL : PROG_PT_FAST;
-    gl.useProgram(ptProg.p);
-    applyCommonUniforms(ptProg.u, asp, baseF, constAlign, engraveScale, maliSim, psVal, hairVal);
     gl.disable(gl.BLEND);
-    gl.depthMask(true);
-    gl.uniform1f(ptProg.u.uPointMul, 1.0 * densBoost);
-    gl.uniform1f(ptProg.u.uSoft, 0.0);
-    gl.uniform1f(ptProg.u.uAlpha, 1.0);
-    gl.uniform1f(ptProg.u.uBias, 0.0);
-    if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Pts', 1.0 * densBoost);
+
+    // Pass 1a: Hero points (ribbon, wax seal, butterflies, sakura, dew, stamens, stars)
+    const heroProg = useDetail ? PROG_PT_DETAIL : PROG_PT_FAST;
+    gl.useProgram(heroProg.p);
+    applyCommonUniforms(heroProg.u, asp, baseF, constAlign, engraveScale, maliSim, psVal, hairVal);
+    gl.uniform1f(heroProg.u.uPointMul, 1.0);
+    gl.uniform1f(heroProg.u.uSoft, 0.0);
+    gl.uniform1f(heroProg.u.uAlpha, 1.0);
+    gl.uniform1f(heroProg.u.uBias, 0.0);
+    if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('PtsHero', 1.0);
     gl.bindVertexArray(B.pts.vao);
-    gl.drawArrays(gl.POINTS, 0, Math.floor(B.pts.n * densFrac));
+    gl.drawArrays(gl.POINTS, 0, heroCount);
+
+    // Pass 1b: Botanical surface points (petals, leaves, stems, tendrils) via branch-free VS_BOTANICAL
+    const botProg = useDetail ? PROG_BOT_DETAIL : PROG_BOT_FAST;
+    const surfCount = Math.floor((B.pts.n - heroCount) * densFrac);
+    gl.useProgram(botProg.p);
+    applyCommonUniforms(botProg.u, asp, baseF, constAlign, engraveScale, maliSim, psVal, hairVal);
+    gl.uniform1f(botProg.u.uPointMul, surfDensBoost);
+    gl.uniform1f(botProg.u.uAlpha, 1.0);
+    gl.uniform1f(botProg.u.uBias, 0.0);
+    if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('PtsBot', surfDensBoost);
+    gl.drawArrays(gl.POINTS, heroCount, surfCount);
 
     const fxU = PROG_FX.u;
     gl.useProgram(PROG_FX.p);
@@ -1433,11 +1576,11 @@ void main(){
 
     if (gfx.glow !== false) {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-      gl.uniform1f(fxU.uPointMul, 2.3 * densBoost);
+      gl.uniform1f(fxU.uPointMul, 2.3 * surfDensBoost);
       gl.uniform1f(fxU.uSoft, 1.0);
       gl.uniform1f(fxU.uAlpha, 0.05 + 0.025 * bloomVal);
       gl.uniform1f(fxU.uBias, 0.002);
-      if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Glow', 2.3 * densBoost);
+      if (window.__LILY_BENCH_PASS) window.__LILY_BENCH_PASS('Glow', 2.3 * surfDensBoost);
       gl.bindVertexArray(B.glow.vao);
       gl.drawArrays(gl.POINTS, 0, Math.floor(B.glow.n * densFrac));
     }
