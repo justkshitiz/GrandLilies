@@ -1,5 +1,5 @@
 (() => {
-  const BUILD_VER = 'v9';
+  const BUILD_VER = 'v10';
   window.__LILY_BUILD = BUILD_VER;
 
   const tBoot0 = performance.now();
@@ -15,7 +15,7 @@
   // 1. Hardware Tier Detection & Exposed Graphics Settings
   const PRESETS = {
     lite:     { name: 'Lite',     dpr: 1.45, density: 80,  ps: 3.95, glow: true, maxZoom: 50, f14Sim: false },
-    f14:      { name: 'F14',      dpr: 1.75, density: 100, ps: 3.90, glow: true, maxZoom: 60, f14Sim: false },
+    f14:      { name: 'F14',      dpr: 1.85, density: 100, ps: 3.90, glow: true, maxZoom: 60, f14Sim: false },
     balanced: { name: 'Balanced', dpr: 1.65, density: 90,  ps: 3.90, glow: true, maxZoom: 50, f14Sim: false },
     ultra:    { name: 'Ultra',    dpr: 2.00, density: 100, ps: 3.85, glow: true, maxZoom: 50, f14Sim: false },
     extreme:  { name: 'Extreme',  dpr: 3.00, density: 100, ps: 4.00, glow: true, maxZoom: 80, f14Sim: false },
@@ -188,7 +188,7 @@
       passStats[activePass] = { draws: 0, verts: 0, lastVerts: 0, gpuNsSum: 0, gpuSamples: 0, lastGpuMs: 0, pointMul };
     }
     passStats[activePass].pointMul = pointMul;
-    if (timerExt && glRef && pendingQueries.length < 48) {
+    if (timerExt && glRef && queryThisFrame && pendingQueries.length < 48) {
       if (isWebGL2Timer) {
         const q = glRef.createQuery();
         glRef.beginQuery(timerExt.TIME_ELAPSED_EXT, q);
@@ -368,7 +368,7 @@
   const hud = document.createElement('div');
   hud.style.cssText = [
     'position:fixed;top:10px;right:10px;z-index:9999;max-width:334px',
-    'background:rgba(8,12,20,0.86);backdrop-filter:blur(10px)',
+    'background:rgba(8,12,20,0.93)',
     'border:1px solid rgba(255,255,255,0.18);border-radius:10px',
     'padding:8px 10px;color:#e8f2ff;font:10.5px/1.42 ui-monospace,SFMono-Regular,Menlo,monospace',
     'box-shadow:0 6px 20px rgba(0,0,0,0.65);user-select:none',
@@ -473,7 +473,7 @@
     return { btns, recSpan };
   }
 
-  const dprRow = mkPillRow('Resolution (DPR)', [1.0, 1.45, 1.65, 1.75, 2.0, 3.0], 'dpr', (v) => v + 'x');
+  const dprRow = mkPillRow('Resolution (DPR)', [1.0, 1.45, 1.65, 1.85, 2.0, 3.0], 'dpr', (v) => v + 'x');
   const densRow = mkPillRow('Petal Density', [50, 67, 80, 90, 100], 'density', (v) => v + '%');
 
   const psWrap = document.createElement('div');
@@ -619,10 +619,12 @@
   else document.addEventListener('DOMContentLoaded', attachHud);
 
   // 7. Hook requestAnimationFrame
-  let prevNow = 0, lastUi = 0;
+  let prevNow = 0, lastUi = 0, frameCounter = 0, queryThisFrame = false;
   const origRAF = window.requestAnimationFrame;
   window.requestAnimationFrame = function (cb) {
     return origRAF.call(window, function (now) {
+      frameCounter++;
+      queryThisFrame = hudVisible && ((frameCounter & 7) === 0);
       frameDraws = 0;
       frameVerts = 0;
       for (const k of Object.keys(passStats)) {

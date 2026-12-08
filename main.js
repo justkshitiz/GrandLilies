@@ -1,4 +1,4 @@
-import init, { SceneEngine } from './pkg/grand_lilies.js?v=9';
+import init, { SceneEngine } from './pkg/grand_lilies.js?v=10';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
@@ -10,7 +10,7 @@ const STRIDE_U32 = 12;
 const STRIDE_BYTES = 48;
 
 async function boot() {
-  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=9' });
+  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=10' });
   const t0 = performance.now();
   const engine = new SceneEngine();
   window.__BUILD_MS = performance.now() - t0;
@@ -453,6 +453,9 @@ void main(){
   }
 
   gl_Position = vec4((q.x + uPan.x) * f / uAsp, (q.y + 0.22 + uPan.y) * f, (-q.z * 0.13 - uBias) * w, w);
+  if (partType < 1.1 && sz > 1.05 && uZoom > 2.4) {
+    sz = mix(sz, 1.0, smoothstep(2.4, 5.5, uZoom));
+  }
   float ptSz = clamp(uPs * uPointMul * uZoom * sz * 8.0 / w, 1.0, 165.0);
   gl_PointSize = ptSz;
 
