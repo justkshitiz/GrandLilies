@@ -1,0 +1,555 @@
+(() => {
+  const tBoot0 = performance.now();
+  let firstFrameMs = null;
+  let wasmMem = null;
+  let glRef = null;
+  let gpuRenderer = 'Unknown GPU';
+  let ctxType = 'WebGL';
+  let ctxAttrs = {};
+
+  // 1. Hardware Tier Detection & Exposed Graphics Settings (100% of visuals preserved)
+  const PRESETS = {
+    lite:     { name: 'Lite',     dpr: 1.45, density: 80,  ps: 3.95, glow: true, hairs: true, halo: true, maxZoom: 50, f14Sim: false },
+    f14:      { name: 'F14',      dpr: 1.75, density: 100, ps: 3.90, glow: true, hairs: true, halo: true, maxZoom: 60, f14Sim: false },
+    balanced: { name: 'Balanced', dpr: 1.65, density: 90,  ps: 3.90, glow: true, hairs: true, halo: true, maxZoom: 50, f14Sim: false },
+    ultra:    { name: 'Ultra',    dpr: 2.00, density: 100, ps: 3.85, glow: true, hairs: true, halo: true, maxZoom: 50, f14Sim: false },
+    extreme:  { name: 'Extreme',  dpr: 3.00, density: 100, ps: 4.00, glow: true, hairs: true, halo: true, maxZoom: 80, f14Sim: false },
+  };
+
+  function detectRecommendedTier(rendererStr) {
+    const r = (rendererStr || '').toLowerCase();
+    const mem = navigator.deviceMemory || 0;
+    if (/mali-g68/.test(r)) return 'f14';
+    const isLowGpu = /mali-g5[127]|mali-g3|mali-t|adreno \(tm\) [345]|adreno \(tm\) 61[0-9]|powervr|swiftshader|llvmpipe/.test(r);
+    const isIntelBasic = r.includes('intel') && !/iris|arc/.test(r);
+    const isMidGpu = isIntelBasic || /mali-g7[12678]|adreno \(tm\) 6[2-9]|adreno \(tm\) 7[12]/.test(r);
+    const isExtremeGpu = /adreno \(tm\) (750|8[2345]0)|immortalis|apple m[1-9]|apple a1[789]|nvidia|geforce|rtx|gtx|radeon rx|intel\(r\) arc/.test(r);
+    if (isLowGpu || (mem > 0 && mem <= 4)) return 'lite';
+    if (isMidGpu || (mem > 0 && mem <= 6)) return 'balanced';
+    if (isExtremeGpu) return 'extreme';
+    return 'ultra';
+  }
+
+  const STORAGE_KEY = 'grand_lilies_gfx_v1';
+  let recTier = detectRecommendedTier('');
+  let gfxState = { ...PRESETS[recTier], tier: recTier, manual: false };
+
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+    if (saved && typeof saved.dpr === 'number') {
+      gfxState = { ...gfxState, ...saved, f14Sim: false, manual: true };
+    }
+  } catch (_) {}
+
+  const gfxListeners = new Set();
+  function notifyGfx() {
+    for (const fn of gfxListeners) {
+      try { fn(gfxState); } catch (_) {}
+    }
+  }
+
+  window.__LILY_GFX = {
+    get: () => gfxState,
+    getRecTier: () => recTier,
+    getRecPreset: () => PRESETS[recTier],
+    presets: PRESETS,
+    onChange: (fn) => { gfxListeners.add(fn); },
+    setPreset: (tierKey) => {
+      const p = PRESETS[tierKey] || PRESETS[recTier];
+      const keepSim = gfxState.f14Sim && tierKey === 'f14';
+      gfxState = { ...p, f14Sim: keepSim, tier: tierKey, manual: tierKey !== recTier || keepSim };
+      try {
+        if (gfxState.manual && !gfxState.f14Sim) localStorage.setItem(STORAGE_KEY, JSON.stringify(gfxState));
+        else localStorage.removeItem(STORAGE_KEY);
+      } catch (_) {}
+      notifyGfx();
+    },
+    patch: (partial) => {
+      gfxState = { ...gfxState, ...partial, tier: 'custom', manual: true };
+      try {
+        if (!gfxState.f14Sim) localStorage.setItem(STORAGE_KEY, JSON.stringify(gfxState));
+      } catch (_) {}
+      notifyGfx();
+    },
+    resetRec: () => {
+      gfxState = { ...PRESETS[recTier], tier: recTier, manual: false, f14Sim: false };
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+      notifyGfx();
+    },
+  };
+
+  // 2. Hook Wasm Memory & WebGL Context
+  const wrapInst = (orig) => orig && async function (...args) {
+    const res = await orig.apply(this, args);
+    const inst = res?.instance || res;
+    if (inst?.exports?.memory) wasmMem = inst.exports.memory;
+    return res;
+  };
+  WebAssembly.instantiateStreaming = wrapInst(WebAssembly.instantiateStreaming);
+  WebAssembly.instantiate = wrapInst(WebAssembly.instantiate);
+
+  let updateTuneBadges = () => {};
+  const origGetCtx = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+    const ctx = origGetCtx.apply(this, arguments);
+    if (ctx && (type === 'webgl' || type === 'webgl2') && !glRef) {
+      glRef = ctx;
+      ctxType = type.toUpperCase();
+      ctxAttrs = attrs || {};
+      const dbg = ctx.getExtension('WEBGL_debug_renderer_info');
+      if (dbg) {
+        gpuRenderer = ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || gpuRenderer;
+        recTier = detectRecommendedTier(gpuRenderer);
+        if (!gfxState.manual) {
+          gfxState = { ...PRESETS[recTier], tier: recTier, manual: false };
+          notifyGfx();
+        }
+        updateTuneBadges();
+      }
+    }
+    return ctx;
+  };
+
+  // 3. Static VRAM & Draw Telemetry
+  let vramBytes = 0;
+  const vramBufs = [];
+  let frameDraws = 0;
+  let frameVerts = 0;
+  let lastDraws = 0;
+  let lastVerts = 0;
+
+  function installGLHooks(Proto) {
+    if (!Proto) return;
+    const origBuf = Proto.bufferData;
+    Proto.bufferData = function (target, data, usage) {
+      if (usage === this.STATIC_DRAW && data?.byteLength) {
+        vramBytes += data.byteLength;
+        vramBufs.push(data.byteLength);
+      }
+      return origBuf.apply(this, arguments);
+    };
+    const origDraw = Proto.drawArrays;
+    Proto.drawArrays = function (mode, first, count) {
+      frameDraws++;
+      frameVerts += count;
+      return origDraw.apply(this, arguments);
+    };
+  }
+  installGLHooks(window.WebGLRenderingContext?.prototype);
+  installGLHooks(window.WebGL2RenderingContext?.prototype);
+
+  // 4. Interaction & Rolling Metrics
+  let activePointers = 0;
+  let lastTouchTs = 0;
+  window.addEventListener('pointerdown', () => { activePointers++; lastTouchTs = performance.now(); }, { capture: true, passive: true });
+  window.addEventListener('pointerup', () => { activePointers = Math.max(0, activePointers - 1); lastTouchTs = performance.now(); }, { capture: true, passive: true });
+  window.addEventListener('pointercancel', () => { activePointers = 0; }, { capture: true, passive: true });
+
+  const rollingDt = [], rollingCpu = [], allDt = [];
+  let vsync60 = 0, vsync30 = 0, vsyncSub30 = 0;
+  const phaseStats = { idle: { n: 0, dtSum: 0 }, touch: { n: 0, dtSum: 0 } };
+  let sessionStartTs = performance.now();
+
+  function resetStats() {
+    rollingDt.length = 0; rollingCpu.length = 0; allDt.length = 0;
+    vsync60 = 0; vsync30 = 0; vsyncSub30 = 0;
+    phaseStats.idle = { n: 0, dtSum: 0 };
+    phaseStats.touch = { n: 0, dtSum: 0 };
+    sessionStartTs = performance.now();
+  }
+
+  function buildReport() {
+    const durSec = ((performance.now() - sessionStartTs) / 1000).toFixed(1);
+    const sorted = [...allDt].sort((a, b) => a - b);
+    const n = sorted.length || 1;
+    const avgDt = allDt.reduce((a, b) => a + b, 0) / n;
+    const p50 = sorted[Math.floor(n * 0.50)] || 0;
+    const p95 = sorted[Math.floor(n * 0.95)] || 0;
+    const p99 = sorted[Math.min(n - 1, Math.floor(n * 0.98))] || 0;
+    const avgCpu = rollingCpu.length ? rollingCpu.reduce((a, b) => a + b, 0) / rollingCpu.length : 0;
+
+    const cv = glRef?.canvas;
+    const cw = cv ? cv.width : 0, ch = cv ? cv.height : 0;
+    const mpix = ((cw * ch) / 1e6).toFixed(2);
+    const effDpr = cv && window.innerWidth ? (cw / window.innerWidth).toFixed(2) : '?';
+
+    const idleAvg = phaseStats.idle.n ? (1000 / (phaseStats.idle.dtSum / phaseStats.idle.n)).toFixed(1) + ` FPS (${phaseStats.idle.n}f)` : 'N/A';
+    const touchAvg = phaseStats.touch.n ? (1000 / (phaseStats.touch.dtSum / phaseStats.touch.n)).toFixed(1) + ` FPS (${phaseStats.touch.n}f)` : 'N/A';
+    const jsHeap = performance.memory ? (performance.memory.usedJSHeapSize / 1048576).toFixed(1) + ' MB' : 'N/A';
+    const wasmMb = wasmMem ? (wasmMem.buffer.byteLength / 1048576).toFixed(1) + ' MB' : '0.0 MB';
+    const genStr = window.__BUILD_MS !== undefined ? `${window.__BUILD_MS.toFixed(1)} ms` : 'N/A';
+    const bootStr = firstFrameMs !== null ? `${firstFrameMs.toFixed(0)} ms` : 'N/A';
+    const ramStr = navigator.deviceMemory ? ` (${navigator.deviceMemory}GB RAM)` : '';
+    const recName = PRESETS[recTier].name;
+    const simStr = gfxState.f14Sim ? ' | F14Sim:ON' : '';
+
+    return [
+      `=== GRAND LILIES WASM PROFILER (${durSec}s | ${allDt.length} frames) ===`,
+      `Engine   : ${wasmMem ? 'RUST + WASM' : 'PURE JS'} | ${ctxType} (AA:${ctxAttrs.antialias ? 'on' : 'off'})`,
+      `GPU      : ${gpuRenderer}${ramStr}`,
+      `Gfx Mode : ${gfxState.tier.toUpperCase()} (Rec: ${recName}) | DPR ${gfxState.dpr}x | Dens ${gfxState.density}% | uPs ${gfxState.ps.toFixed(2)} | Glow:${gfxState.glow ? 'on' : 'off'} Hairs:${gfxState.hairs ? 'on' : 'off'} Halo:${gfxState.halo ? 'on' : 'off'}${simStr}`,
+      `Viewport : ${window.innerWidth}x${window.innerHeight} CSS | Canvas: ${cw}x${ch} (${mpix} MP @ ${effDpr}x DPR)`,
+      `FPS      : ${(1000 / avgDt).toFixed(1)} avg | 1% low: ${(1000 / (p99 || 1)).toFixed(1)} | P50: ${(1000 / (p50 || 1)).toFixed(1)}`,
+      `Frame ms : ${avgDt.toFixed(2)} avg | P50: ${p50.toFixed(2)} | P95: ${p95.toFixed(2)} | P99: ${p99.toFixed(2)}`,
+      `CPU/GPU  : CPU ${avgCpu.toFixed(2)} ms | GPU ${Math.max(0, avgDt - avgCpu).toFixed(2)} ms (est)`,
+      `Vsync    : <=16.7ms: ${((vsync60 / n) * 100).toFixed(0)}% | 16.7-33.3ms: ${((vsync30 / n) * 100).toFixed(0)}% | >33.3ms: ${((vsyncSub30 / n) * 100).toFixed(0)}%`,
+      `Phases   : Idle: ${idleAvg} | Touch/Interact: ${touchAvg}`,
+      `Startup  : Wasm Gen ${genStr} | First Frame ${bootStr}`,
+      `Memory   : WASM ${wasmMb} | JS Heap ${jsHeap} | VRAM ${(vramBytes / 1048576).toFixed(2)} MB (${vramBufs.length} bufs)`,
+      `Geometry : ${lastDraws} draws | ${lastVerts.toLocaleString()} verts/frame`,
+    ].join('\n');
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;opacity:0;';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  // 5. Environment Visibility (Auto on localhost / ?hud=1 / triple-tap top-right)
+  const _h = location.hostname;
+  const _isLocal = location.protocol === 'file:' || _h === 'localhost' || _h === '127.0.0.1' || _h === '0.0.0.0' || _h.endsWith('.local') || /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(_h);
+  let hudVisible = _isLocal || new URLSearchParams(location.search).has('hud');
+
+  // 6. Floating HUD + Interactive Graphics Tuning Drawer
+  const hud = document.createElement('div');
+  hud.style.cssText = [
+    'position:fixed;top:10px;right:10px;z-index:9999;max-width:326px',
+    'background:rgba(8,12,20,0.86);backdrop-filter:blur(10px)',
+    'border:1px solid rgba(255,255,255,0.18);border-radius:10px',
+    'padding:8px 10px;color:#e8f2ff;font:10.5px/1.42 ui-monospace,SFMono-Regular,Menlo,monospace',
+    'box-shadow:0 6px 20px rgba(0,0,0,0.65);user-select:none',
+    `display:${hudVisible ? 'block' : 'none'}`
+  ].join(';');
+
+  const toast = document.createElement('div');
+  toast.style.cssText = [
+    'position:fixed;top:12px;right:12px;z-index:9998;pointer-events:none',
+    'background:rgba(8,12,20,0.82);border:1px solid rgba(255,255,255,0.2)',
+    'border-radius:8px;padding:6px 10px;color:#cfe3ff;font:10.5px ui-monospace,monospace',
+    'opacity:0;transition:opacity 0.25s ease'
+  ].join(';');
+  toast.textContent = 'HUD hidden • Triple-tap top-right to reopen';
+
+  let toastTimer = 0;
+  function setHudVisible(show) {
+    hudVisible = show;
+    hud.style.display = show ? 'block' : 'none';
+    if (!show) {
+      toast.style.opacity = '1';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { toast.style.opacity = '0'; }, 1800);
+    } else {
+      toast.style.opacity = '0';
+    }
+  }
+
+  let cornerTaps = 0, cornerTimer = 0;
+  window.addEventListener('pointerdown', (e) => {
+    if (e.clientX > window.innerWidth - 80 && e.clientY < 80) {
+      cornerTaps++;
+      clearTimeout(cornerTimer);
+      cornerTimer = setTimeout(() => { cornerTaps = 0; }, 650);
+      if (cornerTaps >= 3) {
+        cornerTaps = 0;
+        setHudVisible(!hudVisible);
+      }
+    }
+  }, { capture: true, passive: true });
+
+  const pre = document.createElement('div');
+  pre.style.cssText = 'white-space:pre;pointer-events:none;';
+  pre.textContent = 'HUD READY (booting...)';
+
+  const bar = document.createElement('div');
+  bar.style.cssText = 'display:flex;gap:4px;margin-top:6px;pointer-events:auto;';
+
+  const mkBtn = (label, bg) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.style.cssText = `flex:1;background:${bg};color:#fff;border:1px solid rgba(255,255,255,0.24);border-radius:6px;padding:4px 4px;font:600 9.5px ui-monospace,monospace;cursor:pointer;white-space:nowrap;`;
+    return b;
+  };
+  const copyBtn = mkBtn('Copy', 'rgba(46,125,210,0.55)');
+  const shareBtn = mkBtn('Share', 'rgba(124,77,255,0.55)');
+  const tuneBtn = mkBtn('⚙ Tune', 'rgba(255,255,255,0.14)');
+  const resetBtn = mkBtn('Reset', 'rgba(255,255,255,0.10)');
+  const hideBtn = mkBtn('✕', 'rgba(239,68,68,0.28)');
+  hideBtn.style.flex = '0 0 26px';
+
+  const tuneBox = document.createElement('div');
+  tuneBox.style.cssText = 'display:none;margin-top:8px;padding-top:7px;border-top:1px solid rgba(255,255,255,0.15);font-size:10px;';
+
+  const recBanner = document.createElement('div');
+  recBanner.style.cssText = 'color:#9ad0ff;margin-bottom:6px;white-space:normal;';
+  tuneBox.appendChild(recBanner);
+
+  const presetRow = document.createElement('div');
+  presetRow.style.cssText = 'display:flex;gap:3px;margin-bottom:7px;';
+  const presetBtns = {};
+  for (const key of ['lite', 'f14', 'balanced', 'ultra', 'extreme']) {
+    const b = mkBtn(PRESETS[key].name, 'rgba(255,255,255,0.10)');
+    b.addEventListener('click', (e) => { e.stopPropagation(); window.__LILY_GFX.setPreset(key); });
+    presetBtns[key] = b;
+    presetRow.appendChild(b);
+  }
+  tuneBox.appendChild(presetRow);
+
+  function mkPillRow(title, options, key, fmt) {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'margin-bottom:6px;';
+    const lbl = document.createElement('div');
+    lbl.style.cssText = 'display:flex;justify-content:space-between;color:#cfe3ff;margin-bottom:3px;';
+    const recSpan = document.createElement('span');
+    recSpan.style.color = '#7dd3fc';
+    lbl.innerHTML = `<span>${title}</span>`;
+    lbl.appendChild(recSpan);
+    wrap.appendChild(lbl);
+
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:3px;';
+    const btns = options.map((val) => {
+      const b = mkBtn(fmt(val), 'rgba(255,255,255,0.08)');
+      b.style.padding = '3px 3px';
+      b.addEventListener('click', (e) => { e.stopPropagation(); window.__LILY_GFX.patch({ [key]: val }); });
+      row.appendChild(b);
+      return { val, b };
+    });
+    wrap.appendChild(row);
+    tuneBox.appendChild(wrap);
+    return { btns, recSpan };
+  }
+
+  const dprRow = mkPillRow('Resolution (DPR)', [1.0, 1.45, 1.65, 1.75, 2.0, 3.0], 'dpr', (v) => v + 'x');
+  const densRow = mkPillRow('Petal Density', [50, 67, 80, 90, 100], 'density', (v) => v + '%');
+
+  const psWrap = document.createElement('div');
+  psWrap.style.cssText = 'margin-bottom:6px;';
+  const psLbl = document.createElement('div');
+  psLbl.style.cssText = 'display:flex;justify-content:space-between;color:#cfe3ff;margin-bottom:2px;';
+  psWrap.appendChild(psLbl);
+  const psSlider = document.createElement('input');
+  psSlider.type = 'range'; psSlider.min = '2.60'; psSlider.max = '4.50'; psSlider.step = '0.05';
+  psSlider.style.cssText = 'width:100%;accent-color:#60a5fa;cursor:pointer;';
+  psSlider.addEventListener('input', (e) => {
+    e.stopPropagation();
+    window.__LILY_GFX.patch({ ps: parseFloat(psSlider.value) });
+  });
+  psWrap.appendChild(psSlider);
+  tuneBox.appendChild(psWrap);
+
+  const togRow = document.createElement('div');
+  togRow.style.cssText = 'display:flex;gap:4px;margin-bottom:6px;';
+  const glowBtn = mkBtn('Glow', 'rgba(255,255,255,0.12)');
+  const hairBtn = mkBtn('Hairs', 'rgba(255,255,255,0.12)');
+  const haloBtn = mkBtn('Halo', 'rgba(255,255,255,0.12)');
+  glowBtn.addEventListener('click', (e) => { e.stopPropagation(); window.__LILY_GFX.patch({ glow: !gfxState.glow }); });
+  hairBtn.addEventListener('click', (e) => { e.stopPropagation(); window.__LILY_GFX.patch({ hairs: !gfxState.hairs }); });
+  haloBtn.addEventListener('click', (e) => { e.stopPropagation(); window.__LILY_GFX.patch({ halo: !gfxState.halo }); });
+  togRow.appendChild(glowBtn);
+  togRow.appendChild(hairBtn);
+  togRow.appendChild(haloBtn);
+  tuneBox.appendChild(togRow);
+
+  const simRow = document.createElement('div');
+  simRow.style.cssText = 'display:flex;gap:4px;';
+  const f14SimBtn = mkBtn('F14 Sim: OFF', 'rgba(245,158,11,0.22)');
+  const recResetBtn = mkBtn('↺ Recommended', 'rgba(34,160,90,0.35)');
+  f14SimBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const nextSim = !gfxState.f14Sim;
+    if (nextSim) {
+      gfxState = { ...PRESETS.f14, tier: 'f14', manual: true, f14Sim: true };
+      notifyGfx();
+    } else {
+      window.__LILY_GFX.resetRec();
+    }
+    resetStats();
+  });
+  recResetBtn.addEventListener('click', (e) => { e.stopPropagation(); window.__LILY_GFX.resetRec(); resetStats(); });
+  simRow.appendChild(f14SimBtn);
+  simRow.appendChild(recResetBtn);
+  tuneBox.appendChild(simRow);
+
+  updateTuneBadges = () => {
+    const rec = PRESETS[recTier];
+    recBanner.textContent = `Rec for GPU: ${rec.name} (DPR ${rec.dpr}x, ${rec.density}% dens)`;
+    for (const key of ['lite', 'f14', 'balanced', 'ultra', 'extreme']) {
+      const isRec = key === recTier;
+      const isAct = gfxState.tier === key;
+      presetBtns[key].textContent = isRec ? `★${PRESETS[key].name}` : PRESETS[key].name;
+      presetBtns[key].style.background = isAct ? 'rgba(59,130,246,0.75)' : 'rgba(255,255,255,0.10)';
+    }
+    dprRow.recSpan.textContent = `Rec: ${rec.dpr}x`;
+    dprRow.btns.forEach(({ val, b }) => {
+      b.style.background = Math.abs(gfxState.dpr - val) < 0.01 ? 'rgba(59,130,246,0.75)' : 'rgba(255,255,255,0.08)';
+    });
+    densRow.recSpan.textContent = `Rec: ${rec.density}%`;
+    densRow.btns.forEach(({ val, b }) => {
+      b.style.background = gfxState.density === val ? 'rgba(59,130,246,0.75)' : 'rgba(255,255,255,0.08)';
+    });
+    psSlider.value = gfxState.ps.toFixed(2);
+    psLbl.innerHTML = `<span>Dot Size (uPs): <b>${gfxState.ps.toFixed(2)}</b></span><span style="color:#7dd3fc">Rec: ${rec.ps.toFixed(2)}</span>`;
+    glowBtn.textContent = `Glow:${gfxState.glow ? 'ON' : 'OFF'}`;
+    glowBtn.style.background = gfxState.glow ? 'rgba(59,130,246,0.55)' : 'rgba(255,255,255,0.08)';
+    hairBtn.textContent = `Hairs:${gfxState.hairs ? 'ON' : 'OFF'}`;
+    hairBtn.style.background = gfxState.hairs ? 'rgba(59,130,246,0.55)' : 'rgba(255,255,255,0.08)';
+    haloBtn.textContent = `Halo:${gfxState.halo ? 'ON' : 'OFF'}`;
+    haloBtn.style.background = gfxState.halo ? 'rgba(59,130,246,0.55)' : 'rgba(255,255,255,0.08)';
+    f14SimBtn.textContent = `F14 Sim: ${gfxState.f14Sim ? 'ON' : 'OFF'}`;
+    f14SimBtn.style.background = gfxState.f14Sim ? 'rgba(245,158,11,0.78)' : 'rgba(245,158,11,0.22)';
+  };
+  updateTuneBadges();
+  gfxListeners.add(updateTuneBadges);
+
+  const stopAll = (e) => e.stopPropagation();
+  ['pointerdown', 'pointermove', 'pointerup', 'touchstart', 'touchmove', 'touchend'].forEach(ev => hud.addEventListener(ev, stopAll));
+
+  copyBtn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const ok = await copyText(buildReport());
+    copyBtn.textContent = ok ? 'Copied ✓' : 'Failed';
+    copyBtn.style.background = ok ? 'rgba(34,160,90,0.75)' : 'rgba(200,50,50,0.75)';
+    setTimeout(() => { copyBtn.textContent = 'Copy'; copyBtn.style.background = 'rgba(46,125,210,0.55)'; }, 1600);
+  });
+
+  shareBtn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const report = buildReport();
+    await copyText(report);
+
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'Grand Lilies — Wasm Profiler', text: report });
+        shareBtn.textContent = 'Shared ✓';
+        shareBtn.style.background = 'rgba(34,160,90,0.75)';
+      } catch (_) {
+        shareBtn.textContent = 'Copied ✓';
+      }
+    } else if (_isLocal) {
+      shareBtn.textContent = 'Copied ✓';
+      shareBtn.style.background = 'rgba(34,160,90,0.75)';
+    } else {
+      const title = encodeURIComponent(`[Benchmark] ${gpuRenderer} (${gfxState.tier.toUpperCase()})`);
+      const body = encodeURIComponent('```\n' + report + '\n```');
+      window.open(`https://github.com/justkshitiz/GrandLilies/issues/new?title=${title}&body=${body}`, '_blank', 'noopener');
+      shareBtn.textContent = 'Opened ✓';
+      shareBtn.style.background = 'rgba(34,160,90,0.75)';
+    }
+    setTimeout(() => { shareBtn.textContent = 'Share'; shareBtn.style.background = 'rgba(124,77,255,0.55)'; }, 1800);
+  });
+
+  let tuneOpen = false;
+  tuneBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    tuneOpen = !tuneOpen;
+    tuneBox.style.display = tuneOpen ? 'block' : 'none';
+    tuneBtn.style.background = tuneOpen ? 'rgba(59,130,246,0.70)' : 'rgba(255,255,255,0.14)';
+  });
+
+  resetBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    resetStats();
+    resetBtn.textContent = 'Reset ✓';
+    setTimeout(() => { resetBtn.textContent = 'Reset'; }, 900);
+  });
+
+  hideBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setHudVisible(false);
+  });
+
+  bar.appendChild(copyBtn);
+  bar.appendChild(shareBtn);
+  bar.appendChild(tuneBtn);
+  bar.appendChild(resetBtn);
+  bar.appendChild(hideBtn);
+  hud.appendChild(pre);
+  hud.appendChild(bar);
+  hud.appendChild(tuneBox);
+
+  const attachHud = () => {
+    document.body.appendChild(hud);
+    document.body.appendChild(toast);
+  };
+  if (document.body) attachHud();
+  else document.addEventListener('DOMContentLoaded', attachHud);
+
+  // 7. Hook requestAnimationFrame
+  let prevNow = 0, lastUi = 0;
+  const origRAF = window.requestAnimationFrame;
+  window.requestAnimationFrame = function (cb) {
+    return origRAF.call(window, function (now) {
+      frameDraws = 0;
+      frameVerts = 0;
+
+      const c0 = performance.now();
+      cb(now);
+      const cpuMs = performance.now() - c0;
+
+      if (firstFrameMs === null) firstFrameMs = performance.now() - tBoot0;
+      lastDraws = frameDraws;
+      lastVerts = frameVerts;
+
+      if (prevNow > 0) {
+        const dt = now - prevNow;
+        if (dt > 1 && dt < 250) {
+          rollingDt.push(dt); rollingCpu.push(cpuMs); allDt.push(dt);
+          if (rollingDt.length > 90) { rollingDt.shift(); rollingCpu.shift(); }
+
+          if (dt <= 16.8) vsync60++;
+          else if (dt <= 33.5) vsync30++;
+          else vsyncSub30++;
+
+          const isInteracting = activePointers > 0 || (now - lastTouchTs) < 400;
+          const bucket = isInteracting ? phaseStats.touch : phaseStats.idle;
+          bucket.n++; bucket.dtSum += dt;
+        }
+      }
+      prevNow = now;
+
+      if (hudVisible && now - lastUi > 350 && rollingDt.length > 5) {
+        lastUi = now;
+        const avgDt = rollingDt.reduce((a, b) => a + b, 0) / rollingDt.length;
+        const sortedDt = [...rollingDt].sort((a, b) => b - a);
+        const worstDt = sortedDt[Math.max(0, Math.floor(sortedDt.length * 0.02))];
+        const avgCpu = rollingCpu.reduce((a, b) => a + b, 0) / rollingCpu.length;
+        const wasmMb = wasmMem ? (wasmMem.buffer.byteLength / 1048576).toFixed(1) : '0.0';
+        const simTag = gfxState.f14Sim ? ' [SIM]' : '';
+
+        pre.textContent =
+          `FPS  : ${(1000 / avgDt).toFixed(1)} (1% low: ${(1000 / worstDt).toFixed(1)})${simTag}\n` +
+          `FRAME: ${avgDt.toFixed(2)} ms | CPU: ${avgCpu.toFixed(2)} ms\n` +
+          `GFX  : ${gfxState.tier.toUpperCase()} (${gfxState.dpr}x | ${gfxState.density}% | Rec:${PRESETS[recTier].name})\n` +
+          `MEM  : WASM ${wasmMb}MB | VRAM ${(vramBytes / 1048576).toFixed(1)}MB\n` +
+          `GEOM : ${lastDraws} draws | ${lastVerts.toLocaleString()} v/f`;
+      }
+    });
+  };
+
+  // 8. Silent Adaptive FPS Governor (protects auto-detected phones in power-saver/thermal load)
+  let govStep = 0;
+  setInterval(() => {
+    if (gfxState.manual || rollingDt.length < 45) return;
+    const avgDt = rollingDt.reduce((a, b) => a + b, 0) / rollingDt.length;
+    if (avgDt > 21.8 && govStep < 2) {
+      govStep++;
+      const nextDpr = Math.max(1.25, +(gfxState.dpr - 0.22).toFixed(2));
+      const nextDens = Math.max(70, gfxState.density - 12);
+      gfxState = { ...gfxState, dpr: nextDpr, density: nextDens, ps: +(gfxState.ps + 0.06).toFixed(2) };
+      notifyGfx();
+      rollingDt.length = 0;
+    }
+  }, 2600);
+})();

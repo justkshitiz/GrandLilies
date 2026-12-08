@@ -1,0 +1,48 @@
+html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+.bloom-dock{
+  position:fixed;left:50%;bottom:26px;transform:translateX(-50%);
+  width:min(350px,86vw);padding:11px 16px;
+  background:rgba(14,12,16,0.62);
+  border:1px solid rgba(255,235,225,0.14);
+  border-radius:999px;
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  box-shadow:0 10px 30px rgba(0,0,0,0.65),inset 0 1px 0 rgba(255,255,255,0.08);
+  display:flex;align-items:center;gap:11px;
+  z-index:10;user-select:none;-webkit-user-select:none;
+}
+.stage-btn{
+  background:none;border:none;padding:2px 4px;margin:0;
+  color:rgba(255,236,228,0.50);font-size:10px;font-weight:600;
+  letter-spacing:0.13em;text-transform:uppercase;cursor:pointer;
+  transition:color 0.25s ease,text-shadow 0.25s ease;
+}
+.stage-btn.active{
+  color:rgba(255,244,236,0.96);
+  text-shadow:0 0 10px rgba(255,214,185,0.55);
+}
+.track-wrap{
+  position:relative;flex:1;height:24px;display:flex;align-items:center;cursor:pointer;
+}
+.track-bg{
+  position:relative;width:100%;height:3px;border-radius:999px;
+  background:rgba(255,255,255,0.12);overflow:visible;
+}
+.track-fill{
+  position:absolute;left:0;top:0;height:100%;width:0%;border-radius:999px;
+  background:linear-gradient(90deg,rgba(195,215,150,0.75),rgba(255,145,175,0.9),rgba(255,224,165,1));
+  box-shadow:0 0 10px rgba(255,190,175,0.45);
+}
+.track-notch{
+  position:absolute;left:62%;top:50%;transform:translate(-50%,-50%);
+  width:5px;height:5px;border-radius:50%;
+  background:rgba(255,245,240,0.48);pointer-events:none;
+}
+.track-thumb{
+  position:absolute;left:0%;top:50%;transform:translate(-50%,-50%);
+  width:16px;height:16px;border-radius:50%;
+  background:radial-gradient(circle at 35% 35%,#fff,#f6dfd6);
+  box-shadow:0 0 14px rgba(255,220,200,0.85),0 2px 6px rgba(0,0,0,0.6);
+  pointer-events:none;transition:transform 0.15s ease;
+}
+.track-wrap.grabbing .track-thumb{transform:translate(-50%,-50%) scale(1.22)}
