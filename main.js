@@ -1,4 +1,4 @@
-import init, { SceneEngine } from './pkg/grand_lilies.js?v=16';
+import init, { SceneEngine } from './pkg/grand_lilies.js?v=17';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
@@ -451,7 +451,7 @@ async function boot() {
   const loader = showLoader();
   await new Promise(r => requestAnimationFrame(r));
 
-  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=16' });
+  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=17' });
   const t0 = performance.now();
   const engine = new SceneEngine();
   window.__BUILD_MS = performance.now() - t0;
@@ -530,7 +530,7 @@ layout(location = 5) in vec4 aAxisPt;
 layout(location = 6) in vec2 aMetaUL;
 
 uniform mat3 uR;
-uniform float uT, uBaseF, uZoom, uAsp, uPs, uPointMul, uSoft, uAlpha, uBias, uHair, uTouchAmt, uBloom, uConstAlign, uEngraveScale;
+uniform float uT, uBaseF, uZoom, uAsp, uPs, uPointMul, uSoft, uAlpha, uBias, uHair, uTouchAmt, uBloom, uConstAlign, uEngraveScale, uMaliSim;
 uniform vec2 uPan, uTouchNDC, uTouchVel, uTilt;
 
 out vec4 vC0;
