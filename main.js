@@ -1,4 +1,4 @@
-import init, { SceneEngine } from './pkg/grand_lilies.js?v=7';
+import init, { SceneEngine } from './pkg/grand_lilies.js?v=8';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
@@ -6,11 +6,11 @@ const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
 const SECRET_AY = 0.42;
 const SECRET_AX = 0.06;
 const MAX_FF = 160;
-const STRIDE_U32 = 11;
-const STRIDE_BYTES = 44;
+const STRIDE_U32 = 12;
+const STRIDE_BYTES = 48;
 
 async function boot() {
-  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=7' });
+  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=8' });
   const t0 = performance.now();
   const engine = new SceneEngine();
   window.__BUILD_MS = performance.now() - t0;
@@ -75,10 +75,11 @@ async function boot() {
   const VS_SHARED = `#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec4 aColMode;
-layout(location = 2) in vec4 aVecSeed;
-layout(location = 3) in vec4 aCenterGrp;
-layout(location = 4) in vec4 aAxisPt;
-layout(location = 5) in vec2 aMetaUL;
+layout(location = 2) in vec4 aBudSz;
+layout(location = 3) in vec4 aVecSeed;
+layout(location = 4) in vec4 aCenterGrp;
+layout(location = 5) in vec4 aAxisPt;
+layout(location = 6) in vec2 aMetaUL;
 
 uniform mat3 uR;
 uniform float uT, uBaseF, uZoom, uAsp, uPs, uPointMul, uSoft, uAlpha, uBias, uHair, uTouchAmt, uBloom, uConstAlign, uEngraveScale;
@@ -95,13 +96,6 @@ vec3 fastSin3(vec3 x) {
   vec3 t = fract(x * 0.15915494 + 0.5) * 2.0 - 1.0;
   vec3 y = 4.0 * t * (1.0 - abs(t));
   return y * (0.775 + 0.225 * abs(y));
-}
-
-vec3 flow(vec3 p, float t){
-  return vec3(
-    sin(p.y*1.9 + t*0.55) + 0.6*sin(p.z*3.1 + p.x*1.3 + t*0.37),
-    sin(p.x*2.2 + t*0.47 + 1.7) + 0.6*sin(p.z*2.7 - t*0.41 + p.y*0.9),
-    sin(p.x*2.9 + p.y*1.1 + t*0.43) + 0.6*sin(p.y*2.5 - t*0.52));
 }
 
 vec3 fastFlow(vec3 p, float t){
@@ -224,6 +218,8 @@ vec3 evalButterflyCenter(float t, vec3 home, vec3 orb, float bSeed, float openT,
 void main(){
   vec3 aCol = aColMode.rgb;
   float mode = aColMode.a * 255.0 - 2.0;
+  vec3 aBudCol = aBudSz.rgb;
+  float sz = aBudSz.a * 2.5;
   vec3 aVec = aVecSeed.xyz;
   float s = aVecSeed.w;
   vec3 aCenter = aCenterGrp.xyz;
@@ -239,7 +235,6 @@ void main(){
   float localOpen = (group > 0.5) ? smoothstep(0.62, 0.98, uBloom) : openT;
   float localGrand = (group > 0.5) ? smoothstep(0.82, 1.0, uBloom) * 0.6 : grandT;
 
-  // Compute alpha early and cull invisible vertices before expensive trig/matrix math
   float a = uAlpha * (1.0 - 0.45 * tip);
   if (mode > -1.5 && mode < -0.5) a *= (0.35 + 0.65 * openT + 0.20 * grandT);
   if (mode > 1.5 && mode < 2.5) a *= (0.55 + 0.45 * sin(uT * 3.2 + s * 50.0)) * localOpen;
@@ -290,7 +285,11 @@ void main(){
       float openFrac = (partType < 1.5)
         ? smoothstep(clamp(u, 0.0, 1.0) * 0.28, 0.65 + clamp(u, 0.0, 1.0) * 0.35, localOpen)
         : smoothstep(0.14, 0.96, localOpen);
-      p = mix(aCenter, p, openFrac) + aVec * sOff;
+      // Hairs store shift_base in aBudCol; surface points store shift_base in aVec
+      vec3 shiftBase = (mode > 0.5 && mode < 1.5 || length(aVec) > 0.0001 && partType < 1.5 && abs(aVec.y - aBudCol.y) < 0.01)
+        ? aBudCol
+        : aVec;
+      p = mix(aCenter, p, openFrac) + shiftBase * sOff;
       if (localGrand > 0.001) {
         p += aAxis * localGrand;
       }
@@ -388,7 +387,7 @@ void main(){
     p += 0.015 * fastFlow(p * 1.4, uT * 0.8);
   } else if (partType < 2.5) {
     float motionAmp = 0.65 + 0.35 * openT + 0.20 * grandT;
-    p += 0.044 * motionAmp * flow(p, uT);
+    p += 0.044 * motionAmp * fastFlow(p, uT);
     p += 0.012 * motionAmp * fastFlow(p*3.7 + 4.0, uT*1.9);
     p += 0.0035 * fastSin3(vec3(uT*2.3 + s*90.0, uT*2.9 + s*70.0 + 1.5707963, uT*1.7 + s*50.0));
   } else if (partType < 4.5) {
@@ -454,18 +453,12 @@ void main(){
   }
 
   gl_Position = vec4((q.x + uPan.x) * f / uAsp, (q.y + 0.22 + uPan.y) * f, (-q.z * 0.13 - uBias) * w, w);
-  float sz = (mode > 1.5 && mode < 2.5) ? 1.25 : (mode < -1.5) ? 0.85 : 1.0;
-  if (partType > 1.1 && partType < 1.35) sz = 1.15;
-  if (partType > 5.6 && partType < 6.5) sz = 1.35 * aVec.x;
-  if (partType > 6.5) sz = L;
   float ptSz = clamp(uPs * uPointMul * uZoom * sz * 8.0 / w, 1.0, 165.0);
   gl_PointSize = ptSz;
 
   vec3 col = aCol;
-  if (partType > 0.75 && partType < 1.1) {
-    float budFactor = 1.0 - localOpen;
-    vec3 budTint = mix(vec3(0.24, 0.48, 0.14), mix(col, vec3(0.92, 0.88, 0.40), 0.45), smoothstep(0.08, 0.65, u));
-    col = mix(col, budTint, budFactor * 0.86);
+  if (partType > 0.75 && partType < 1.1 && (mode < 0.5 || mode > 1.5)) {
+    col = mix(col, aBudCol, (1.0 - localOpen) * 0.86);
   }
   col *= (1.03 + 0.05 * grandT);
 
@@ -477,7 +470,6 @@ void main(){
   vFx = vec4(isPoint, effGlow, uSoft, engraveFade);
 }`;
 
-  // 1. Ultra-lean fragment shader for Pts at normal zoom (zero texture samplers, low register count)
   const FS_PT_FAST = `#version 300 es
 precision mediump float;
 in vec4 vC0;
@@ -488,12 +480,12 @@ void main(){
   vec2 c = gl_PointCoord * 2.0 - 1.0;
   float r2 = dot(c, c);
   if (r2 > 1.0) discard;
+  float oneMinus = 1.0 - r2;
   float shade = 1.08 - 0.32 * r2;
-  float halo = (1.0 - r2) / (1.0 + r2 * (1.55 + 1.35 * r2));
+  float halo = oneMinus * oneMinus * (1.0 - 0.36 * r2);
   fragColor = vec4(vC0.rgb * shade + vGlowCol.rgb * halo, vC0.a);
 }`;
 
-  // 2. Full detail fragment shader for Pts when zoomed in (Shreya micro-engraving + F14 Sim)
   const FS_PT_DETAIL = `#version 300 es
 precision mediump float;
 uniform sampler2D uNameTex;
@@ -536,7 +528,6 @@ void main(){
   fragColor = vec4(col, vC0.a);
 }`;
 
-  // 3. Dedicated fragment shader for lines, halo, hairs, glow, and fireflies
   const FS_FX = `#version 300 es
 precision mediump float;
 uniform sampler2D uNameTex;
@@ -619,13 +610,15 @@ void main(){
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, STRIDE_BYTES, 12);
     gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 4, gl.HALF_FLOAT, false, STRIDE_BYTES, 16);
+    gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, STRIDE_BYTES, 16);
     gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 4, gl.HALF_FLOAT, false, STRIDE_BYTES, 24);
+    gl.vertexAttribPointer(3, 4, gl.HALF_FLOAT, false, STRIDE_BYTES, 20);
     gl.enableVertexAttribArray(4);
-    gl.vertexAttribPointer(4, 4, gl.HALF_FLOAT, false, STRIDE_BYTES, 32);
+    gl.vertexAttribPointer(4, 4, gl.HALF_FLOAT, false, STRIDE_BYTES, 28);
     gl.enableVertexAttribArray(5);
-    gl.vertexAttribPointer(5, 2, gl.HALF_FLOAT, false, STRIDE_BYTES, 40);
+    gl.vertexAttribPointer(5, 4, gl.HALF_FLOAT, false, STRIDE_BYTES, 36);
+    gl.enableVertexAttribArray(6);
+    gl.vertexAttribPointer(6, 2, gl.HALF_FLOAT, false, STRIDE_BYTES, 44);
     gl.bindVertexArray(null);
     return vao;
   }
@@ -952,7 +945,6 @@ void main(){
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
 
-    // Pass 1: Pts using low-register fast shader at normal zoom, or full detail shader when zoomed in
     const ptProg = (zoom > 2.6 || gfx.f14Sim) ? PROG_PT_DETAIL : PROG_PT_FAST;
     gl.useProgram(ptProg.p);
     applyCommonUniforms(ptProg.u, asp, baseF, constAlign, engraveScale, maliSim, psVal, hairVal);
@@ -966,7 +958,6 @@ void main(){
     gl.bindVertexArray(B.pts.vao);
     gl.drawArrays(gl.POINTS, 0, Math.floor(B.pts.n * densFrac));
 
-    // Passes 2-7: Lines, Halo, Hairs, Glow, Fireflies
     const fxU = PROG_FX.u;
     gl.useProgram(PROG_FX.p);
     applyCommonUniforms(fxU, asp, baseF, constAlign, engraveScale, maliSim, psVal, hairVal);

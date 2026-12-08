@@ -309,7 +309,7 @@ async function __wbg_init_once(module_or_path) {
     }
 
     if (module_or_path === undefined) {
-        module_or_path = new URL('grand_lilies_bg.wasm?v=7', import.meta.url);
+        module_or_path = new URL('grand_lilies_bg.wasm?v=8', import.meta.url);
     }
     const imports = __wbg_get_imports();
 
