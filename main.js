@@ -1,4 +1,4 @@
-import init, { SceneEngine } from './pkg/grand_lilies.js?v=10';
+import init, { SceneEngine } from './pkg/grand_lilies.js?v=11';
 
 const TAU = Math.PI * 2;
 const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
@@ -9,14 +9,463 @@ const MAX_FF = 160;
 const STRIDE_U32 = 12;
 const STRIDE_BYTES = 48;
 
+
+function showLoader() {
+  if (!document.getElementById('archivo-black-font')) {
+    const link = document.createElement('link');
+    link.id = 'archivo-black-font';
+    link.rel = 'stylesheet';
+    link.href = 'https://fonts.googleapis.com/css2?family=Archivo+Black&display=swap';
+    document.head.appendChild(link);
+  }
+
+  const style = document.createElement('style');
+  style.textContent = `
+    #lily-loader {
+      position: fixed; inset: 0; z-index: 9990;
+      display: flex; align-items: center; justify-content: center;
+      background: #000000;
+      overflow: hidden;
+      opacity: 1;
+      will-change: opacity;
+      transition: opacity 1.15s cubic-bezier(0.22, 1, 0.36, 1);
+      user-select: none; -webkit-user-select: none;
+    }
+    #lily-confetti-cvs {
+      position: absolute; inset: 0;
+      width: 100%; height: 100%;
+      pointer-events: none;
+      z-index: 1;
+      will-change: contents;
+    }
+    .lily-bday-slide {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 28px;
+      opacity: 0;
+      transform: translate3d(0, 14px, 0) scale(0.97);
+      will-change: opacity, transform;
+      transition:
+        opacity 1.05s cubic-bezier(0.22, 1, 0.36, 1),
+        transform 1.15s cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+    }
+    .lily-bday-slide.active {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+    .lily-bday-slide.exit {
+      opacity: 0;
+      transform: translate3d(0, -12px, 0) scale(1.015);
+    }
+    .lily-s1-title {
+      font: 900 clamp(34px, 9.2vw, 68px)/1.06 'Archivo Black', 'Arial Black', Impact, sans-serif;
+      color: #ffffff;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      text-shadow: 0 0 24px rgba(255, 77, 141, 0.35);
+    }
+    .lily-s1-title span {
+      display: inline-block;
+      color: #ff6fa5;
+      text-shadow: 0 0 28px rgba(255, 77, 141, 0.65);
+    }
+    .lily-s2-kicker {
+      font: 900 clamp(10px, 2.5vw, 12px)/1 'Archivo Black', 'Arial Black', sans-serif;
+      color: #ff85b3;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      margin-bottom: 14px;
+    }
+    .lily-s2-title {
+      font: 900 clamp(22px, 5.8vw, 42px)/1.25 'Archivo Black', 'Arial Black', Impact, sans-serif;
+      color: rgba(255, 255, 255, 0.94);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      max-width: 17ch;
+    }
+    .lily-s3-pill {
+      display: inline-block;
+      background: #ff4d8d;
+      color: #000000;
+      border: 2px solid #ffffff;
+      border-radius: 999px;
+      padding: 5px 15px;
+      font: 900 clamp(10px, 2.6vw, 12px)/1 'Archivo Black', 'Arial Black', sans-serif;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      box-shadow: 4px 4px 0px #ffffff;
+      margin-bottom: 18px;
+    }
+    .lily-s3-hero {
+      font: 900 clamp(38px, 10.5vw, 82px)/0.98 'Archivo Black', 'Arial Black', Impact, sans-serif;
+      color: #ffffff;
+      letter-spacing: -0.01em;
+      text-transform: uppercase;
+      text-shadow:
+        4px 4px 0px #ff4d8d,
+        8px 8px 0px rgba(255, 209, 102, 0.42);
+    }
+    .lily-s3-name {
+      display: block;
+      margin-top: 6px;
+      color: #ffd166;
+      text-shadow:
+        4px 4px 0px #ff4d8d,
+        8px 8px 0px #000000;
+    }
+    .lily-s3-sub {
+      margin-top: 20px;
+      font: 900 clamp(11px, 2.8vw, 14px)/1.35 'Archivo Black', 'Arial Black', sans-serif;
+      color: rgba(255, 240, 246, 0.85);
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+    }
+    .lily-s4-pill {
+      display: inline-block;
+      background: rgba(255, 209, 102, 0.14);
+      color: #ffd166;
+      border: 1.5px solid rgba(255, 209, 102, 0.55);
+      border-radius: 999px;
+      padding: 5px 14px;
+      font: 900 clamp(10px, 2.5vw, 11.5px)/1 'Archivo Black', 'Arial Black', sans-serif;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      margin-bottom: 16px;
+    }
+    .lily-s4-title {
+      font: 900 clamp(22px, 5.8vw, 40px)/1.2 'Archivo Black', 'Arial Black', Impact, sans-serif;
+      color: #ffffff;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      max-width: 17ch;
+    }
+    .lily-s4-clue {
+      margin-top: 16px;
+      font: 900 clamp(11.5px, 3vw, 14px)/1.45 'Archivo Black', 'Arial Black', sans-serif;
+      color: #ff85b3;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      max-width: 26ch;
+    }
+    #lily-explore-whisper {
+      position: fixed;
+      top: 18px;
+      left: 50%;
+      transform: translate3d(-50%, -8px, 0);
+      z-index: 25;
+      width: max-content;
+      max-width: 90vw;
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: rgba(14, 12, 16, 0.86);
+      border: 1px solid rgba(255, 209, 102, 0.35);
+      color: rgba(255, 246, 238, 0.94);
+      font: 700 10.5px/1.3 'Archivo Black', -apple-system, sans-serif;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      text-align: center;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+      opacity: 0;
+      will-change: opacity, transform;
+      pointer-events: none;
+      transition: opacity 0.85s ease, transform 0.85s ease;
+    }
+    #lily-explore-whisper.show {
+      opacity: 1;
+      transform: translate3d(-50%, 0, 0);
+    }
+    .bloom-dock {
+      opacity: 0;
+      will-change: opacity;
+      transition: opacity 1.05s ease;
+    }
+    .bloom-dock.revealed {
+      opacity: 1;
+    }
+  `;
+  document.head.appendChild(style);
+
+  const el = document.createElement('div');
+  el.id = 'lily-loader';
+  el.innerHTML = `
+    <canvas id="lily-confetti-cvs"></canvas>
+    <div class="lily-bday-slide" id="lily-slide-1">
+      <div class="lily-s1-title">HEYY! <span>SHREYA</span></div>
+    </div>
+    <div class="lily-bday-slide" id="lily-slide-2">
+      <div class="lily-s2-kicker">✦ FOR YOU ✦</div>
+      <div class="lily-s2-title">I MADE THIS FLOWER<br>GARDEN FOR YOU...</div>
+    </div>
+    <div class="lily-bday-slide" id="lily-slide-3">
+      <div class="lily-s3-pill">✦ CELEBRATING YOU ✦</div>
+      <div class="lily-s3-hero">HAPPY<br>BIRTHDAY<span class="lily-s3-name">SHREYA!</span></div>
+      <div class="lily-s3-sub">MAY YOUR YEAR BLOOM IN SILK &amp; GOLD</div>
+    </div>
+    <div class="lily-bday-slide" id="lily-slide-4">
+      <div class="lily-s4-pill">✦ BEFORE IT BLOOMS ✦</div>
+      <div class="lily-s4-title">MOVE AROUND<br>&amp; ENJOY</div>
+      <div class="lily-s4-clue">ZOOM CLOSELY ON ANY DOT TO DISCOVER A SECRET ✨</div>
+    </div>
+  `;
+  document.body.appendChild(el);
+
+  const whisper = document.createElement('div');
+  whisper.id = 'lily-explore-whisper';
+  whisper.textContent = 'MOVE AROUND · ZOOM ON ANY DOT FOR A SECRET ✨';
+  document.body.appendChild(whisper);
+
+  const cvs = document.getElementById('lily-confetti-cvs');
+  const ctx = cvs.getContext('2d', { alpha: true, desynchronized: true });
+  let cw = 0, ch = 0, cdpr = 1;
+
+  function resizeConfetti() {
+    if (!cvs) return;
+    cdpr = Math.min(1.5, window.devicePixelRatio || 1);
+    cw = window.innerWidth;
+    ch = window.innerHeight;
+    cvs.width = Math.round(cw * cdpr);
+    cvs.height = Math.round(ch * cdpr);
+    ctx.setTransform(cdpr, 0, 0, cdpr, 0, 0);
+  }
+  resizeConfetti();
+  window.addEventListener('resize', resizeConfetti, { passive: true });
+
+  const CONFETTI_COLORS = ['#ff4d8d', '#ffd166', '#ffffff', '#ff85b3', '#39d353', '#c084fc', '#fde68a'];
+  const POOL_SIZE = 160;
+  const pool = new Array(POOL_SIZE);
+  for (let i = 0; i < POOL_SIZE; i++) {
+    pool[i] = {
+      active: false,
+      x: 0, y: 0, vx: 0, vy: 0,
+      w: 8, h: 5,
+      color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+      rot: 0, vRot: 0,
+      flip: 0, vFlip: 0,
+      drag: 0.98, grav: 220,
+      swayPhase: 0,
+      isPetal: (i % 3) === 0,
+    };
+  }
+
+  let activeCount = 0;
+  let confettiWarmed = false;
+  let confettiActive = false;
+  let needsClear = false;
+
+  function warmUpConfettiEngine() {
+    if (confettiWarmed || !ctx) return;
+    confettiWarmed = true;
+    ctx.globalAlpha = 0.01;
+    ctx.fillStyle = '#ff4d8d';
+    ctx.fillRect(-20, -20, 8, 5);
+    ctx.beginPath();
+    ctx.ellipse(-20, -20, 5, 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1.0;
+    ctx.clearRect(0, 0, cw, ch);
+  }
+
+  function spawnBurst(originX, originY, count, spreadRad, speedMin, speedMax, centerAngle) {
+    let spawned = 0;
+    for (let i = 0; i < POOL_SIZE && spawned < count; i++) {
+      const p = pool[i];
+      if (p.active) continue;
+      const ang = centerAngle + (Math.random() - 0.5) * spreadRad;
+      const spd = speedMin + Math.random() * (speedMax - speedMin);
+      p.active = true;
+      p.x = originX;
+      p.y = originY;
+      p.vx = Math.cos(ang) * spd;
+      p.vy = Math.sin(ang) * spd;
+      p.w = 6 + Math.random() * 6.5;
+      p.h = 4 + Math.random() * 4.5;
+      p.color = CONFETTI_COLORS[(Math.random() * CONFETTI_COLORS.length) | 0];
+      p.rot = Math.random() * Math.PI * 2;
+      p.vRot = (Math.random() - 0.5) * 10;
+      p.flip = Math.random() * Math.PI * 2;
+      p.vFlip = 5 + Math.random() * 7;
+      p.drag = 0.982 - Math.random() * 0.01;
+      p.grav = 185 + Math.random() * 120;
+      p.swayPhase = Math.random() * Math.PI * 2;
+      p.isPetal = Math.random() < 0.35;
+      spawned++;
+      activeCount++;
+    }
+  }
+
+  function launchCelebrationConfetti() {
+    confettiActive = true;
+    spawnBurst(cw * 0.12, ch * 0.72, 46, 0.95, 350, 740, -Math.PI * 0.36);
+    spawnBurst(cw * 0.88, ch * 0.72, 46, 0.95, 350, 740, -Math.PI * 0.64);
+    spawnBurst(cw * 0.50, ch * 0.14, 42, Math.PI * 0.9, 120, 360, Math.PI * 0.5);
+  }
+
+  el.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    if (confettiActive) {
+      spawnBurst(e.clientX, e.clientY, 28, Math.PI * 2, 140, 460, 0);
+    }
+  });
+
+  let lastCts = performance.now();
+  let running = true;
+  function tickConfetti(now) {
+    if (!running || !document.getElementById('lily-loader')) return;
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastCts) * 0.001));
+    lastCts = now;
+
+    if (activeCount > 0 || needsClear) {
+      ctx.setTransform(cdpr, 0, 0, cdpr, 0, 0);
+      ctx.clearRect(0, 0, cw, ch);
+      needsClear = activeCount > 0;
+
+      const damp = Math.pow(0.98, dt * 60);
+      for (let i = 0; i < POOL_SIZE; i++) {
+        const p = pool[i];
+        if (!p.active) continue;
+
+        p.vx *= damp;
+        p.vy = p.vy * damp + p.grav * dt;
+        p.swayPhase += dt * 4.5;
+        p.x += (p.vx + Math.sin(p.swayPhase) * 26) * dt;
+        p.y += p.vy * dt;
+        p.rot += p.vRot * dt;
+        p.flip += p.vFlip * dt;
+
+        if (p.y > ch + 28) {
+          p.active = false;
+          activeCount--;
+          continue;
+        }
+
+        const c = Math.cos(p.rot) * cdpr;
+        const s = Math.sin(p.rot) * cdpr;
+        const sy = Math.max(0.18, Math.abs(Math.cos(p.flip)));
+        ctx.setTransform(c, s, -s * sy, c * sy, p.x * cdpr, p.y * cdpr);
+        ctx.fillStyle = p.color;
+
+        if (p.isPetal) {
+          ctx.beginPath();
+          ctx.ellipse(0, 0, p.w * 0.65, p.h * 0.55, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+        }
+      }
+    }
+    requestAnimationFrame(tickConfetti);
+  }
+  requestAnimationFrame(tickConfetti);
+
+  const s1 = document.getElementById('lily-slide-1');
+  const s2 = document.getElementById('lily-slide-2');
+  const s3 = document.getElementById('lily-slide-3');
+  const s4 = document.getElementById('lily-slide-4');
+
+  let wasmReady = false;
+  let timelineReady = false;
+  let revealed = false;
+
+  function tryRevealLilies() {
+    if (revealed || !wasmReady || !timelineReady) return;
+    revealed = true;
+    if (typeof window.__LILY_ON_INTRO_REVEAL === 'function') {
+      window.__LILY_ON_INTRO_REVEAL();
+    }
+    const dockEl = document.getElementById('dock');
+    if (dockEl) dockEl.classList.add('revealed');
+    el.style.opacity = '0';
+    const instantBlack = document.getElementById('lily-instant-black');
+    if (instantBlack) {
+      instantBlack.style.opacity = '0';
+      setTimeout(() => instantBlack.remove(), 1200);
+    }
+
+    setTimeout(() => {
+      if (whisper) whisper.classList.add('show');
+    }, 1600);
+    setTimeout(() => {
+      if (whisper) {
+        whisper.classList.remove('show');
+        setTimeout(() => whisper.remove(), 950);
+      }
+    }, 16000);
+
+    setTimeout(() => {
+      running = false;
+      window.removeEventListener('resize', resizeConfetti);
+      el.remove();
+    }, 1200);
+  }
+
+  setTimeout(() => { if (s1) s1.classList.add('active'); }, 200);
+  setTimeout(warmUpConfettiEngine, 550);
+  setTimeout(() => { if (s1) { s1.classList.remove('active'); s1.classList.add('exit'); } }, 3600);
+
+  setTimeout(() => { if (s2) s2.classList.add('active'); }, 4600);
+  setTimeout(() => { if (s2) { s2.classList.remove('active'); s2.classList.add('exit'); } }, 8600);
+
+  setTimeout(() => {
+    if (s3) s3.classList.add('active');
+    launchCelebrationConfetti();
+  }, 9600);
+
+  setTimeout(() => {
+    if (!revealed) {
+      spawnBurst(cw * 0.28, ch * 0.24, 24, Math.PI, 90, 300, Math.PI * 0.5);
+      spawnBurst(cw * 0.72, ch * 0.24, 24, Math.PI, 90, 300, Math.PI * 0.5);
+    }
+  }, 11600);
+
+  setTimeout(() => {
+    if (!revealed) {
+      spawnBurst(cw * 0.50, ch * 0.20, 28, Math.PI, 100, 320, Math.PI * 0.5);
+    }
+  }, 13400);
+
+  setTimeout(() => { if (s3) { s3.classList.remove('active'); s3.classList.add('exit'); } }, 15200);
+
+  setTimeout(() => { if (s4) s4.classList.add('active'); }, 16200);
+
+  setTimeout(() => {
+    timelineReady = true;
+    tryRevealLilies();
+  }, 21200);
+
+  return {
+    done() {
+      wasmReady = true;
+      tryRevealLilies();
+    },
+  };
+}
+
 async function boot() {
-  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=10' });
+  const loader = showLoader();
+  await new Promise(r => requestAnimationFrame(r));
+
+  const wasm = await init({ module_or_path: './pkg/grand_lilies_bg.wasm?v=11' });
   const t0 = performance.now();
   const engine = new SceneEngine();
   window.__BUILD_MS = performance.now() - t0;
 
   const cv = document.getElementById('gl');
-  const gl = cv.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: false });
+  const gl = cv.getContext('webgl2', {
+    antialias: false,
+    alpha: false,
+    depth: true,
+    stencil: false,
+    desynchronized: true,
+    preserveDrawingBuffer: false,
+    powerPreference: 'high-performance',
+  });
   gl.disable(gl.DITHER);
 
   function createEngravingTexture() {
@@ -649,6 +1098,7 @@ void main(){
   const ffVao = setupVao(ffBuf);
 
   engine.free_static_buffers();
+  loader.done();
 
   function getGfx() {
     return window.__LILY_GFX
@@ -672,8 +1122,14 @@ void main(){
   if (window.__LILY_GFX) window.__LILY_GFX.onChange(resize);
   resize();
 
-  let bloomVal = 0.0, tBloomVal = 0.0, autoIntro = true;
-  const introStart = performance.now();
+  let bloomVal = 0.0, tBloomVal = 0.0, autoIntro = false;
+  let introStart = performance.now();
+  window.__LILY_ON_INTRO_REVEAL = () => {
+    bloomVal = 0.0;
+    tBloomVal = 0.0;
+    autoIntro = true;
+    introStart = performance.now();
+  };
   const dock = document.getElementById('dock');
   const track = document.getElementById('track');
   const fill = document.getElementById('fill');
